@@ -32,8 +32,14 @@ once, **+** leaves. Besides its own folder it looks in `sdmc:/`,
 `sdmc:/switch/` and `sdmc:/roms/` (`32x`, `sega32x`, `megadrive`).
 
 Everything the game keeps is under `sdmc:/switch/chaotix/`: `Config/`,
-`SaveData/` (the cartridge's save and the awards), `States/`, `Mods/` and
-`Cache/`.
+`SaveData/` (the cartridge's save and the awards), `States/`, `Mods/`,
+`Cache/` and `Exports/`.
+
+OPTIONS > SAVE DATA ([docs/SAVE_DATA.md](../../docs/SAVE_DATA.md)) has no file
+dialog on the Switch: **EXPORT SAVES** writes
+`ChaotixRecompiled-saves-<date>.zip` to `sdmc:/switch/chaotix/Exports/`, and
+**IMPORT SAVES** reads the newest `.zip` there. To bring saves from a computer
+or phone, copy their exported file into that folder first.
 
 ### Coming from the 1.0.0 Switch release
 
@@ -121,5 +127,8 @@ Started with `nxlink -s`, the program sends its log back to the PC.
   the TI part's 0x400 gives a rumble (`tests/test_psg.cpp`).
 - The setup page, the menu's hints and button names, the defaults and the
   paths, under `#ifdef __SWITCH__` in `src/platform` and `src/frontend/config.cpp`.
+- SAVE DATA uses the `Exports/` folder in place of a file dialog
+  (`src/platform/sdl_main.cpp`, `switch_exports_dir`).
 
-NETPLAY is built and its page opens, but it has not been played on a console.
+NETPLAY has been played between two Switches and between a Switch and a PC
+(see [docs/NETPLAY.md](../../docs/NETPLAY.md)).

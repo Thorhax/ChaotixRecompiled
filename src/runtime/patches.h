@@ -11,6 +11,7 @@
 
 namespace chaotix {
 class Machine;
+class Vdp;
 }
 namespace sh2 {
 struct State;
@@ -87,10 +88,28 @@ enum : uint32_t {
     // ($88E962). Measured with the driver: $F1 stops the music (sound
     // effects carry on), $F0 lowers it. See audio/music_mods.h.
     kSoundRequest = 0x8F6E8A,
+    // The same routine as it lets the Z80's bus go ($8F6EB6), the request
+    // made (runtime/chaos_forms.h: an invincibility monitor taken in a form).
+    kSoundDone = 0x8F6EB6,
+    // The speed shoes monitor ($8901A6, holding the Z80's bus): it speeds
+    // the driver's music up with $B0 at Z80 $3F ($8901B8), then lets the bus
+    // go ($8901C0). A form keeps the music as it was (runtime/chaos_forms.h).
+    kShoesTempo = 0x8901B8,
+    kShoesTempoDone = 0x8901C0,
 };
 constexpr uint8_t kFirstSoundEffect = 0x2A;
 constexpr uint8_t kSoundLowerMusic = 0xF0;
 constexpr uint8_t kSoundStopMusic = 0xF1;
+// Z80 RAM: the driver's three request slots ($8F6E76 fills them), and the
+// byte the speed shoes set to $B0 (faster music) and a music request or their
+// end sets back to $80.
+constexpr uint32_t kZ80SoundQueue = 0x1C0A;
+constexpr uint32_t kZ80MusicTempo = 0x003F;
+
+// A sound effect asked for from the host, between frames, as $8F6E76 asks
+// for one: the first free slot of the driver's three, or none when they are
+// all taken (false). Music and driver commands are not for this.
+bool request_sound(Machine& m, uint8_t id);
 // Z80 RAM: non-zero while the game is paused and the driver holds the music.
 constexpr uint32_t kZ80Paused = 0x1C10;
 
@@ -135,9 +154,9 @@ inline constexpr uint32_t kM68kHooks[] = {
     // kClampBefore, kClampAfter, kPartnerSide and the kBothObjects compares.
     0x889C10,
     0x88FBBA, 0x88FC36,  // moves::kHurtTest, kHurtDone (runtime/moves.h, this fork)
-    0x89138E, 0x891392, 0x8913A2, 0x891494,
+    kShoesTempo, kShoesTempoDone, 0x89138E, 0x891392, 0x8913A2, 0x891494,
     0x896566, 0x898C48, 0x898E6C, 0x89A2C8, 0x89FF7A, 0x8A3266,
-    kFillSplitX, kSoundRequest,
+    kFillSplitX, kSoundRequest, kSoundDone,
 };
 
 constexpr bool hooks_sorted() {
@@ -165,9 +184,13 @@ enum : uint32_t {
     kSh2Blit = 0x06001380,          // r1 X, r2 Y, r3 flags, r4 graphic
     kSh2BlitScaled = 0x06001F18,    // also r5 SX, r6 SY (8.8)
     kSh2BlitWarped = 0x060023EC,    // r1-r4, and r5 -> 16 bytes of stretch parameters
+    // The polygon rasterizer (issue #5, see kSh2PolygonCode below): r1 -> a
+    // vertex count byte, then that many (x, y) words in screen pixels; r13
+    // the word it fills with.
+    kSh2Polygon = 0x06004858,
 };
 // Sorted, like kM68kHooks.
-inline constexpr uint32_t kSh2Hooks[] = {kSh2RecolourCopy, kSh2Blit, kSh2BlitScaled, kSh2BlitWarped};
+inline constexpr uint32_t kSh2Hooks[] = {kSh2RecolourCopy, kSh2Blit, kSh2BlitScaled, kSh2BlitWarped, kSh2Polygon};
 constexpr uint32_t kSh2HookCount = uint32_t(sizeof kSh2Hooks / sizeof kSh2Hooks[0]);
 
 constexpr bool sh2_hooks_sorted() {
@@ -261,6 +284,12 @@ constexpr uint8_t kLevelPlaneSize = 0x01;
 // is_patched_sh2_immediate below), so it stays valid when they change.
 constexpr uint32_t kSpecialRectSdram = 0x3844;
 constexpr int16_t kSpecialRect[4] = {16, 303, 4, 219};
+// Its sprite objects -- the rings, spheres and stars, projected by the add at
+// $06004BE0 and blitted scaled ($06001F18) -- are clipped by the blitters'
+// rectangle (kClipRectSdram), which the stage sets to its picture, [16, 304).
+// Widened, that clip becomes [-C, 320 + C) like the bonus stage's (issue #5:
+// they vanished at the 4:3 picture's edges while the tube went on).
+constexpr int16_t kSpecialSpriteClip[2] = {16, 304};
 // The stage frames its 4:3 picture with black Mega Drive sprites of this
 // pattern (issue #21): 2x4 cells at X 0 and 304 down the sides, 4x1 cells
 // above and below. Widened, the side columns would cut through the picture,
@@ -345,6 +374,38 @@ constexpr uint32_t kBonusItemReturn = 0x06000DF6;
 // Ring colours by radius, in quarter pixels, far enough for the corners of
 // the widest margins (r = 266 at kMaxWideExtra).
 constexpr int kRadialLen = 4 * 288;
+
+// Polygons in a level (issue #5). The 68K can ask for an object drawn with
+// polygons (command 0x0C on its 32X command list, 68K $881118); the master
+// SH-2 projects it with the special stage's code, which the boot code's SDRAM
+// image holds too, and its rasterizer ($06004858) clips the polygons against
+// kSpecialRectSdram, the full screen in a level (kFullRect). AMAZING ARENA's
+// clock hands are such objects: widened, a clock in the margins had no hands.
+// The game's drawing is left exactly as it is -- moved, a polygon clipped at
+// the screen's edge is cut at another point and its edge lands a pixel apart
+// inside the 4:3 picture too -- and the host draws, at the rasterizer's
+// entry, the part of the polygon outside the native columns (and on the rows
+// below the screen) into the margin shadow, filled with the same word, in
+// the order the game draws. Nothing the machine reads changes.
+constexpr uint16_t kSh2PolygonCode = 0x4F22;  // sts.l pr,@-r15
+// Draws a polygon's margin part (the hook at kSh2Polygon).
+void level_polygon_margins(Machine& m, const sh2::State& c);
+
+// A widened level's margins live in the shadow, which the game never
+// clears; they are cleared along with a line when the game's per-frame clear
+// fills it from its first column (Machine::fb_margin_clear_line). Only a fill
+// that covers the whole native line from there is a clear: a shorter one is a
+// polygon's span cut at the screen's left edge (issue #5: the title card's
+// bar, a polygon, painted both margins black from its row), whose part in the
+// margins the host draws itself (level_polygon_margins). The rasterizer clips
+// to x 319, so its spans are at most kMarginClearWords long; the game's
+// clears are 161 or 256 words, but a full-screen flash is exactly 160, so a
+// 160-word fill is a clear unless it is on a row of the polygon being drawn,
+// in its fill word.
+constexpr uint32_t kMarginClearWords = 160;
+// Whether a fill of `words` words from the first column of the line at
+// frame buffer offset line_off, with `data`, clears that line's margins.
+bool fill_clears_margins(const Machine& m, uint32_t line_off, uint32_t words, uint16_t data);
 
 // The fill the widened scene clears a whole line with (the special stage's
 // or the bonus stage's), which then clears the margins too, unmoved.
@@ -454,8 +515,8 @@ bool special_stage_entry(const Machine& m);
 
 // WORLD ENTRANCE, zone 7: the lobby (levels 0 and 1), the final boss (2) and
 // the ending's scenes (3-6). It was kept 4:3 (issues #13, #56); it is
-// widened since issue #61, all but the ending's scenes, which stay 4:3. What
-// went wrong, and how each is handled:
+// widened since issue #61, and the ending's scenes since issue #5
+// (ending_scene, below). What went wrong, and how each is handled:
 // - The camera is left alone there: the widescreen camera clamp moved it,
 //   and the lobby's events (rooms, palettes, the catapult) and the boss
 //   follow the camera, so the run itself changed (the catapult landed four
@@ -470,7 +531,8 @@ bool special_stage_entry(const Machine& m);
 //   B keeps the native ring in the lobby; plane A, which scrolls with the
 //   camera, is shifted as in a level.
 // - Rooms narrower than the view (the stage select room, the Combi
-//   Catcher) are black outside the range the camera is held to, and the
+//   Catcher) are cut outside the range the camera is held to (repeated since
+//   issue #5, kRoomFloorY), and the
 //   palette areas are drawn in their own colours (lobby_margins, below).
 // - The final boss's arena is drawn by the special stage's polygon code with
 //   the screen's rectangle; it is widened as the stage is (PolyScene::Boss).
@@ -481,11 +543,35 @@ bool special_stage_entry(const Machine& m);
 constexpr uint16_t kWorldEntrance = 7;
 constexpr uint16_t kLastLobbyLevel = 1;
 constexpr uint16_t kFinalBossLevel = 2;
+constexpr uint16_t kLastEndingLevel = 6;
 bool wide_zone(const Machine& m);
+// The ending's white scenes, WORLD ENTRANCE 3-6 (issue #5). They were kept
+// 4:3: widened, the left margin was black (the camera is at X 0, and
+// margin_cut blacks out what is left of a level's origin). The picture is
+// the 32X's alone: the SH-2 clears its whole screen to white every frame,
+// a clear the margins take as well (fill_clears_margins), and draws the
+// characters over it; both Mega Drive planes are empty, only the backdrop
+// colour is behind. So there is nothing in the ring to hide, and the white
+// in the margins is the game's own clear. Over 4000 frames of each scene no
+// sprite is ever drawn in the margins.
+// Told by its picture as well as its number: the bonus stage loads itself as
+// WORLD ENTRANCE 3 for about 20 frames, with its picture in the planes and
+// the level engine stopped. Those frames stay as they were.
+bool ending_scene(const Machine& m);
 bool in_lobby(const Machine& m);
 // The final boss's arena is on screen, drawn by the special stage's code
 // (its projection loaded) with the screen's rectangle, or our widened one.
 bool final_boss_active(const Machine& m);
+// The final boss's plane A (issue #5) holds one picture, 16 x 16 cells, part
+// of red Metal Sonic, which the boss moves about by scrolling the plane: it
+// parks it at screen X -128 (hscroll -640), just off the 4:3 screen, and
+// flies it across. In a 512 px ring the 4:3 view leaves a 64 px gap in which
+// such a picture is hidden whichever way round it is taken; the widened view
+// leaves none, so the parked picture showed in the left margin while the boss
+// came in on the right. Shown in the margins are only the pictures in the
+// ring that also reach into the native columns: those continue what the 4:3
+// view shows. Fills Vdp::plane_a_hide_* for the frame (render only).
+void boss_plane_a_margins(Vdp& v, int extra);
 
 // The lobby's palette areas (issue #61). Every frame ($8891C6) the lobby
 // picks palette lines 0 and 1 by where plane A is: area k while its X is at
@@ -506,8 +592,53 @@ constexpr int kLobbyAreas = 5;
 constexpr int16_t kLobbyBounds[kLobbyAreas - 1] = {0x180, 0x4C0, 0x900, 0x1010};
 // Colours of an area the game may be cycling when it is matched.
 constexpr int kLobbyCycled = 8;
+// Issue #5: the rooms the camera is held in at one point, the Combi Catcher
+// (1552) and the stage select room (2816), are one 4:3 screen wide. Both are
+// reached along the corridor with the camera at Y 0, and the 4:3 view shows
+// what is beside them then, down to world row kRoomFloorY: the corridor on
+// the left, the next part of the lobby on the right. That is what their
+// margins show, as it is, above that row. Below it, as the rooms scroll
+// down, the layout beside them is empty (the backdrop), and the ring's last
+// columns on the right still hold tiles of another place that the engine's
+// row fills, which reach about 368 px right of the camera, never redraw:
+// those rows are black, except where a pillar stands beside the room, which
+// carries on down (kRoomPillars, columns from the room's left edge):
+// - The Combi Catcher's two traffic-light pillars stand astride the 4:3
+//   edges, 32 px wide, mirror images of themselves about the edge: their
+//   outer half is drawn as the mirror of the inner half, which the game
+//   draws the whole way down the pit (its Eggman heads included).
+// - Beside the stage select room stand the corridor's doorways, on either
+//   side as far as the widest margin reaches: a pink and teal pillar, an
+//   arch (its posts go down to the floor, its inside is black), then the
+//   next pillar. Those columns carry on down, repeated from rows above the
+//   floor band: the pillars' 80 px pattern from world rows [96, 176), the
+//   arch's from [104, 176), below its capitals. The 8 px of the drum's dark
+//   edge before the right pillar stays black.
+// Everything else is black. No sprites and nothing of the 32X are shown
+// beside a room: the claw, the signs, the monitors and the characters are
+// the room's own. Render only (Vdp::room_*, Machine::render_output_line).
+constexpr int kRoomFloorY = 224;
+constexpr int kCombiCatcherRoomX = 1552;
+constexpr int kStageSelectRoomX = 2816;
+// Columns [x0, x1) from the room's left edge: mirrored about column `mirror`,
+// or (kNoMirror) repeated from world rows [row0, row0 + period).
+struct RoomPillar { int room_x, x0, x1, mirror, row0, period; };
+constexpr int kNoMirror = -1000;
+constexpr int kMaxRoomPillars = 6;
+constexpr RoomPillar kRoomPillars[] = {
+    {kCombiCatcherRoomX, -16, 0, 0, 0, 0},
+    {kCombiCatcherRoomX, 320, 336, 320, 0, 0},
+    {kStageSelectRoomX, -80, -72, kNoMirror, 96, 80},
+    {kStageSelectRoomX, -72, -32, kNoMirror, 104, 72},
+    {kStageSelectRoomX, -32, 0, kNoMirror, 96, 80},
+    {kStageSelectRoomX, 328, 344, kNoMirror, 96, 80},
+    {kStageSelectRoomX, 344, 384, kNoMirror, 104, 72},
+    {kStageSelectRoomX, 384, 400, kNoMirror, 96, 80},
+};
 // Fills Machine::lobby_* for this frame's picture, margins of e px.
 void lobby_margins(Machine& m, int e);
+// Fills Machine::room_* for a room one screen wide (kRoomFloorY).
+void room_margins(Machine& m);
 
 // Which scene is on screen now, packed from the three words above. Equal keys
 // mean the same scene; Machine::level_scene holds the key the level engine
@@ -525,7 +656,13 @@ CameraRange camera_range(const Machine& m);
 // Margin columns on the left that fall left of the level's origin, where no
 // layout exists. Non-zero only where a room is narrower than the widened view
 // (the camera clamp keeps the margins inside the level otherwise).
-struct MarginCut { int left = 0, right = 0; };
+// In the lobby (issue #5) the camera is not clamped, and at its outdoor
+// entrance it starts at X 0..12. Left of the origin plane A has no layout,
+// but plane B there is the outdoor picture: sky, trees and the floor the
+// characters walk on, a 512 px picture that the floor's line scroll already
+// wraps round as the player walks. Those columns (`backdrop`, after the
+// black `left` ones) show plane B and leave plane A out.
+struct MarginCut { int left = 0, right = 0, backdrop = 0; };
 MarginCut margin_cut(const Machine& m, int extra);
 
 // Host-side per-frame step (start of Machine::run_frame): applies or removes

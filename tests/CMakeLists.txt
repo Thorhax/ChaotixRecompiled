@@ -47,6 +47,7 @@ add_executable(chaotix_tests
     test_sh2_bus.cpp
     test_netplay.cpp
     test_input.cpp
+    test_save_transfer.cpp
 )
 find_package(Threads REQUIRED)  # test_game_font plays beside a backdrop thread
 target_link_libraries(chaotix_tests PRIVATE chaotix_game chaotix_runtime Threads::Threads)
@@ -103,6 +104,14 @@ if(CHAOTIX_ROM AND EXISTS "${CHAOTIX_ROM}")
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_rom_startup.py"
                         $<TARGET_FILE:chaotix> "${CHAOTIX_ROM}")
             set_tests_properties(rom_startup PROPERTIES TIMEOUT 180)
+            # OPTIONS > SAVE DATA (issue #157): a real DATA save exported from
+            # one user data folder and imported into another, which keeps the
+            # save it replaced and starts the game again with the new one.
+            add_test(NAME save_data_exports_and_imports
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_save_transfer.py"
+                        $<TARGET_FILE:chaotix> $<TARGET_FILE:chaotix_headless> "${CHAOTIX_ROM}")
+            set_tests_properties(save_data_exports_and_imports PROPERTIES TIMEOUT 600
+                PASS_REGULAR_EXPRESSION "save transfer: OK")
             # MENU SIZE (issue #49) in the program itself: each size's touch
             # targets taller than the last, and all of them on the screen, in
             # a phone-shaped, a portrait and a desktop window.
@@ -359,10 +368,20 @@ if(CHAOTIX_ROM AND EXISTS "${CHAOTIX_ROM}")
     add_test(NAME widescreen_lobby_margins_in_the_next_area_colours
         COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 860 --wide 53
                 --stage 300:7:0:0:2:7:0 --press 600:right:2600 --expect-hash 858:5d17e048ee2e9f47)
-    # The Combi Catcher scrolls down into a room narrower than the view: black
-    # margins, the 4:3 centre throughout. Its TIME UP, scaled up past the
-    # screen, used to flip a frame late when the SH-2 drew it into margins
-    # that show nothing there.
+    # Issue #5: at the lobby's outdoor entrance the camera is at X 0..12, and
+    # left of the layout's origin the left margin was black. Plane A has no
+    # layout there, but plane B is the outdoor picture (sky, trees, the
+    # floor), which the floor's line scroll wraps round anyway: frame 600
+    # shows it there, without plane A (0.15.25: 3b3dd53d2b20b6c3, black).
+    add_test(NAME widescreen_lobby_entrance_left_of_the_origin
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 601 --wide 53
+                --stage 300:7:0:0:2:7:0 --press 600:right:2600 --expect-hash 600:7afa144de8e25772)
+    set_tests_properties(widescreen_lobby_entrance_left_of_the_origin PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "matches golden" FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
+    # The Combi Catcher scrolls down into a room narrower than the view: the
+    # 4:3 centre throughout. Its TIME UP, scaled up past the screen, used to
+    # flip a frame late when the SH-2 drew it into margins that show none of
+    # its drawing (they show only the planes beside the room, below).
     add_test(NAME widescreen_lobby_combi_catcher_centre_matches_4_3
         COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 3300 --wide 53
                 --stage 300:7:0:0:2:7:0 --press 600:right:200 --press 1100:left:35 --press 1300:down:10
@@ -370,6 +389,39 @@ if(CHAOTIX_ROM AND EXISTS "${CHAOTIX_ROM}")
     set_tests_properties(widescreen_lobby_margins_in_the_next_area_colours
         widescreen_lobby_combi_catcher_centre_matches_4_3 PROPERTIES TIMEOUT 600
         FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
+    # Issue #5: the Combi Catcher and the stage select room are one 4:3
+    # screen wide; their margins were black (issue #61). They now show what is
+    # beside the room above the corridor's floor row (patches::kRoomFloorY),
+    # as the corridor shows it, and black below but for the pillars beside the
+    # room, which carry on down (patches::kRoomPillars): the Combi Catcher on
+    # its way down at frame 1450 (0.15.25: 5952215dc9b87c22) and at the bottom
+    # of its pit at frame 2000 (0.15.25: f0c67eeaa485eb3c), its traffic-light
+    # pillars whole, with nothing of the tiles the ring's last columns keep
+    # from elsewhere; the stage select room at its console, frame 1300
+    # (0.15.25: 09268a6c7aefb0a4), its doorway pillars and arch posts carried
+    # down. The centre checks above cover both rooms.
+    set(_combi --stage 300:7:0:0:2:7:0 --press 600:right:200 --press 1100:left:35 --press 1300:down:10)
+    add_test(NAME widescreen_lobby_combi_catcher_beside_the_room
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1451 --wide 53 ${_combi}
+                --expect-hash 1450:770e2408ca389aa6)
+    add_test(NAME widescreen_lobby_combi_catcher_pit_black_below_the_floor
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 2001 --wide 53 ${_combi}
+                --expect-hash 2000:a55441f5dda159aa)
+    add_test(NAME widescreen_lobby_stage_select_room_pillars_carry_down
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1301 --wide 53
+                --stage 300:7:0:0:2:7:0 --press 600:right:2600 --expect-hash 1300:5e08b71372244684)
+    # The pillars' rows are kept as they are drawn on the way in. Entered at a
+    # 16 px margin and widened to 53 at frame 1250, with the room scrolled
+    # down: the pillar columns the narrow view never drew are black below the
+    # floor row, not stale tiles (Codex review).
+    add_test(NAME widescreen_lobby_stage_select_room_widened_after_scrolling
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1301 --wide 16 --wide-at 1250:53
+                --stage 300:7:0:0:2:7:0 --press 600:right:2600 --expect-hash 1300:87416a778321aa35)
+    set_tests_properties(widescreen_lobby_combi_catcher_beside_the_room
+        widescreen_lobby_combi_catcher_pit_black_below_the_floor
+        widescreen_lobby_stage_select_room_pillars_carry_down
+        widescreen_lobby_stage_select_room_widened_after_scrolling PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "matches golden" FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
     add_test(NAME lockstep_lobby_widescreen
         COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 2400 --wide 53 --lockstep
                 --stage 300:7:0:0:2:7:0 --press 600:right:2600)
@@ -391,6 +443,111 @@ if(CHAOTIX_ROM AND EXISTS "${CHAOTIX_ROM}")
                 --press 1600:right:300 --press 1700:c:10 --press 2000:left:200 --press 2300:c:10)
     set_tests_properties(lockstep_final_boss_widescreen PROPERTIES TIMEOUT 900
         PASS_REGULAR_EXPRESSION "lockstep: 2400 frames bit-identical")
+    # Issue #5: a piece of red Metal Sonic is a picture in plane A that the
+    # boss parks at screen X -128, off the 4:3 screen; the 512 px ring showed
+    # it in the left margin while the boss came in on the right (frame 3400;
+    # 0.15.24: 188b2ce3ed68c136). It shows in the margins only where it also
+    # reaches into the 4:3 picture (vdp_widescreen.the_final_boss_picture_*).
+    add_test(NAME widescreen_final_boss_picture_not_round_the_ring
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 3401 --wide 53
+                --level-select --stage 300:7:2:0:4:7:0 --cheat rings --fuzz 11:1500:7400
+                --expect-hash 3400:ad9a32da097069ae)
+    set_tests_properties(widescreen_final_boss_picture_not_round_the_ring PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "matches golden" FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
+    # Issue #146: Chaos Forms, a built-in mod. BOTANIC BASE 1, all six Chaos
+    # Rings (the cheat), 60 rings put in at frame 800, jump at 900 and again
+    # in the air at 912: both characters transform and a ring goes every
+    # second (60 at 900, 59 by 1020, 58 by 1080). Off (no --chaos), the same
+    # jumps change nothing.
+    add_test(NAME chaos_forms_transform_and_cost_a_ring_a_second
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1080 --chaos
+                --level-select --stage 300:0:1:0:2:7:0 --cheat chaosrings
+                --poke 800:E009:3C --press 900:c:6 --press 912:c:6
+                --peek-every 1080:E008:2)
+    set_tests_properties(chaos_forms_transform_and_cost_a_ring_a_second PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "peek 1080 E008 003A")
+    add_test(NAME chaos_forms_are_off_unless_turned_on
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1080
+                --level-select --stage 300:0:1:0:2:7:0 --cheat chaosrings
+                --poke 800:E009:3C --press 900:c:6 --press 912:c:6
+                --peek-every 1080:E008:2)
+    set_tests_properties(chaos_forms_are_off_unless_turned_on PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "peek 1080 E008 003C")
+    add_test(NAME lockstep_chaos_forms
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1500 --chaos --lockstep
+                --level-select --stage 300:0:1:0:2:7:0 --cheat chaosrings
+                --poke 800:E009:3C --press 900:c:6 --press 912:c:6 --press 960:right:500)
+    set_tests_properties(lockstep_chaos_forms PROPERTIES TIMEOUT 900
+        PASS_REGULAR_EXPRESSION "lockstep: 1500 frames bit-identical")
+    # Issue #146: a transformation asks for one sound effect, the game's own
+    # giant ring sound ($46, chaos_forms::kTransformSound), on the frame of
+    # the second press (913), and only then; with the mod off, none. It plays
+    # rising: by frame 916 its FM5 and FM6 tracks (Z80 $1EE0, $1F10) read the
+    # form's copy of the ring sound's track ($C200 on) instead of $E6F5 on.
+    add_test(NAME chaos_forms_transformation_sound
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1080 --chaos --sound-log
+                --level-select --stage 300:0:1:0:2:7:0 --cheat chaosrings
+                --poke 800:E009:3C --press 900:c:6 --press 912:c:6
+                --peek-z80-every 916:1EE0:6 --peek-z80-every 916:1F10:6)
+    set_tests_properties(chaos_forms_transformation_sound PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "sound 913 46.*peek-z80 916 1EE0 80050106C200.peek-z80 916 1F10 80060106C200"
+        FAIL_REGULAR_EXPRESSION "sound [0-9]+ 46.*sound [0-9]+ 46")
+    # The giant ring sound itself is unchanged with the mod on (no form): its
+    # FM6 track reads the ROM's ($E6FB two frames in).
+    add_test(NAME chaos_forms_giant_ring_sound_unchanged
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 970 --chaos
+                --level-select --stage 300:0:1:0:2:7:0 --sound 960:46 --peek-z80-every 962:1F10:6)
+    set_tests_properties(chaos_forms_giant_ring_sound_unchanged PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "peek-z80 962 1F10 800601FBE600")
+    # Nor in a form (Codex review): a giant ring sound asked for at 1100,
+    # well after the transformation, reads the ROM's track.
+    add_test(NAME chaos_forms_giant_ring_sound_unchanged_in_a_form
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1110 --chaos
+                --level-select --stage 300:0:1:0:2:7:0 --cheat chaosrings
+                --poke 800:E009:3C --press 900:c:6 --press 912:c:6
+                --sound 1100:46 --peek-z80-every 1102:1F10:6 --peek-every 1102:ADFA:2)
+    set_tests_properties(chaos_forms_giant_ring_sound_unchanged_in_a_form PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "peek-z80 1102 1F10 800601FBE600.peek 1102 ADFA 7[0-9A-F]+")
+    add_test(NAME chaos_forms_off_no_transformation_sound
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1080 --sound-log
+                --level-select --stage 300:0:1:0:2:7:0 --cheat chaosrings
+                --poke 800:E009:3C --press 900:c:6 --press 912:c:6)
+    set_tests_properties(chaos_forms_off_no_transformation_sound PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "sound 902 5F"
+        FAIL_REGULAR_EXPRESSION "sound [0-9]+ 46")
+    # Issue #146: monitors taken in a form change no music. After the
+    # transformation both characters are put above the two monitors at
+    # X 590 and 5AE of BOTANIC BASE 1 (first on the ledge beside them, so
+    # that they are loaded), the monitors made invincibility (0C) and speed
+    # shoes (04), and the two fall onto them at 1051 (both break, the
+    # partner's timers gain the monitors' $4B0: 843B). In a form neither
+    # the invincibility music ($12) is asked for nor the driver's music sped
+    # up (Z80 $3F to $B0); with the mod off the same monitors do both
+    # (their slots differ: the form's stars take some).
+    set(_chaos_monitors --level-select --stage 300:0:1:0:2:7:0 --cheat chaosrings
+        --poke 800:E009:3C --press 900:c:6 --press 912:c:6
+        --poke 940:AD50:05 --poke 940:AD51:40 --poke 940:AD54:08 --poke 940:AD55:00
+        --poke 940:AE10:05 --poke 940:AE11:20 --poke 940:AE14:08 --poke 940:AE15:00
+        --poke 1025:AD50:05 --poke 1025:AD51:90 --poke 1025:AD54:08 --poke 1025:AD55:00
+        --poke 1025:AE10:05 --poke 1025:AE11:B0 --poke 1025:AE14:08 --poke 1025:AE15:00)
+    add_test(NAME chaos_forms_monitors_keep_the_music
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1100 --chaos ${_chaos_monitors}
+                --poke 1020:B6B7:0C --poke 1020:B837:04
+                --sound-log --peek-z80-every 1:3F:1 --peek-every 1051:AEBA:4)
+    set_tests_properties(chaos_forms_monitors_keep_the_music PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "peek 1051 AEBA 843B843B.*sound 1051 2E"
+        FAIL_REGULAR_EXPRESSION "sound [0-9]+ 12|003F B0")
+    add_test(NAME chaos_forms_off_monitors_change_the_music
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1100 ${_chaos_monitors}
+                --poke 1005:B777:0C --poke 1005:B5B7:04
+                --sound-log --peek-z80-every 1048:3F:1)
+    set_tests_properties(chaos_forms_off_monitors_change_the_music PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "peek-z80 1048 003F B0.*sound 1048 12")
+    add_test(NAME lockstep_chaos_forms_monitors
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1100 --chaos --lockstep ${_chaos_monitors}
+                --poke 1020:B6B7:0C --poke 1020:B837:04)
+    set_tests_properties(lockstep_chaos_forms_monitors PROPERTIES TIMEOUT 900
+        PASS_REGULAR_EXPRESSION "lockstep: 1100 frames bit-identical")
     # Issue #147: AMAZING ARENA 5's boss, widescreen. The goal is reached with
     # the lights on (FFC21D bit 5; the switch is somewhere in the level) by
     # putting both characters by the goal (player $FFAD48, partner $FFAE08,
@@ -407,6 +564,26 @@ if(CHAOTIX_ROM AND EXISTS "${CHAOTIX_ROM}")
                 --peek-every 3200:8064:2)
     set_tests_properties(widescreen_amazing_arena_boss_fights PROPERTIES TIMEOUT 600
         PASS_REGULAR_EXPRESSION "peek 3200 8064 0210")
+    # Issue #5: AMAZING ARENA's clock hands are polygons, clipped by the
+    # SH-2's rasterizer to the 4:3 screen; a clock in the margins had none
+    # (frame 1220, the clock wholly in the right margin; 0.15.24:
+    # 0074fae88c96ca3b). The host draws the margin part of each polygon; the
+    # game's own drawing, and so the 4:3 picture, is untouched.
+    set(_arena_clock --level-select --stage 300:2:1:0:2:7:0 --press 750:right:330 --press 1100:left:200)
+    add_test(NAME widescreen_amazing_arena_clock_hands_in_the_margins
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1221 --wide 53 ${_arena_clock}
+                --expect-hash 1220:b3ce6bece8551bba)
+    set_tests_properties(widescreen_amazing_arena_clock_hands_in_the_margins PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "matches golden" FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
+    add_test(NAME widescreen_amazing_arena_centre_matches_4_3
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1600 --wide 53 --compare-native
+                --min-centre-frames 1000 ${_arena_clock})
+    set_tests_properties(widescreen_amazing_arena_centre_matches_4_3 PROPERTIES TIMEOUT 600
+        FAIL_REGULAR_EXPRESSION "MISMATCH")
+    add_test(NAME lockstep_widescreen_amazing_arena_polygons
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1600 --wide 53 --lockstep ${_arena_clock})
+    set_tests_properties(lockstep_widescreen_amazing_arena_polygons PROPERTIES TIMEOUT 900
+        PASS_REGULAR_EXPRESSION "lockstep: 1600 frames bit-identical")
     # The same, with widescreen turned off (frame 2391) while the letterbox is
     # closed: putting the 4:3 rectangle back keeps the game's bounds too.
     add_test(NAME widescreen_off_during_amazing_arena_letterbox
@@ -418,15 +595,31 @@ if(CHAOTIX_ROM AND EXISTS "${CHAOTIX_ROM}")
                 --peek-every 3200:8064:2)
     set_tests_properties(widescreen_off_during_amazing_arena_letterbox PROPERTIES TIMEOUT 600
         PASS_REGULAR_EXPRESSION "peek 3200 8064 0210")
-    # ...but not the ending's scenes (levels 3-6): their sprites are staged
-    # for the 4:3 screen, and widened their left margin was black (left of the
-    # layout) beside a white picture. No margins at all.
-    add_test(NAME widescreen_ending_stays_4_3
-        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1200 --wide 53 --trace-wide
-                --level-select --stage 300:7:3:0:4:7:0)
-    set_tests_properties(widescreen_ending_stays_4_3 PROPERTIES TIMEOUT 600
-        PASS_REGULAR_EXPRESSION "level select: reached scene 0018:0007:0003"
-        FAIL_REGULAR_EXPRESSION "margins live from")
+    # Issue #5: the ending's white scenes (levels 3-6) were kept 4:3 (issue
+    # #61): widened, their left margin was black, left of the layout's
+    # origin. Their planes are empty and the 32X clears its whole screen to
+    # white every frame, so the margins are the game's own white, with the
+    # characters in the middle as in 4:3 (frame 1200; 0.15.25:
+    # 3d628471428875a9, pillarboxed). The 4:3 picture and the 68K work RAM
+    # are the 4:3 run's on every frame, and no sprite reaches the margins.
+    add_test(NAME widescreen_ending_white_margins
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1201 --wide 53 --trace-wide
+                --level-select --stage 300:7:4:0:4:7:0 --expect-hash 1200:351713a2b672f17d)
+    set_tests_properties(widescreen_ending_white_margins PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "level select: reached scene 0018:0007:0004.*margins live from frame 40[0-9].*matches golden"
+        FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
+    foreach(_ending 3 5 6)
+        add_test(NAME widescreen_ending_${_ending}_centre_and_ram_match_4_3
+            COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 3000 --wide 53 --compare-ram
+                    --min-centre-frames 2500 --stage 300:7:${_ending}:0:2:7:0)
+        set_tests_properties(widescreen_ending_${_ending}_centre_and_ram_match_4_3 PROPERTIES TIMEOUT 900
+            PASS_REGULAR_EXPRESSION "centre check: 2[5-9][0-9][0-9] widescreen frames with a 4:3 identical centre.*RAM check: work RAM identical to 4:3 on 3000 frames")
+    endforeach()
+    add_test(NAME lockstep_ending_widescreen
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 2400 --wide 53 --lockstep
+                --stage 300:7:4:0:2:7:0)
+    set_tests_properties(lockstep_ending_widescreen PROPERTIES TIMEOUT 900
+        PASS_REGULAR_EXPRESSION "lockstep: 2400 frames bit-identical")
 
     # MARINA MADNESS's clouds and sea are four screen-fixed 32X objects, each
     # two copies of one picture that cover only the 4:3 screen (issue #36:
@@ -484,6 +677,44 @@ if(CHAOTIX_ROM AND EXISTS "${CHAOTIX_ROM}")
                 --stage 300:7:0:0:2:7:0 --press 600:right:2600 --sprites-log 2438)
     set_tests_properties(widescreen_hud_flies_in_to_the_edge PROPERTIES TIMEOUT 600
         PASS_REGULAR_EXPRESSION "bank  19 frame  37 x  -21 y   16")
+    # Issue #5: the title card's black bar is a polygon whose rows start at
+    # the screen's left edge. A fill from a line's first column cleared the
+    # margins of that line with its colour, so the bar painted a black box
+    # in the right margin and the whole left margin, which went away at
+    # once when the bar left the 4:3 picture (0.15.24 frames 2420 and 2438:
+    # 499728ea93a27f96, 79c860083781fe1e). Now only a fill covering the
+    # whole line clears the margins, and the bar slides on through the left
+    # margin (its part there drawn by the host as for any polygon). Frame 2420
+    # also has the act's plaque in the right margin, which the game has
+    # already deleted (the next test; 0.15.27: 395533abfe231660).
+    add_test(NAME widescreen_title_card_slides_into_the_margin
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 2439 --wide 53
+                --stage 300:7:0:0:2:7:0 --press 600:right:2600
+                --expect-hash 2420:144262a5ccfde4c7 --expect-hash 2438:bc6eca0056271667)
+    set_tests_properties(widescreen_title_card_slides_into_the_margin PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "matches golden" FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
+    # Issue #5: the game deletes the card's pieces on a timer, not when they
+    # have left the screen, so in a widened level they vanished in the
+    # margins: the act's plaque whole from the right one (frame 2430), the
+    # box's last strip from the left one (2442; on 0.15.27 drawn in the
+    # level's colours, 0.15.27 hashes caaff57ef30f8e83, 5c583e2916b5d05a).
+    # The host carries them on at their last step (runtime/card_exit.h) until
+    # they are off the widened screen: at 2444 nothing is left (the hash is
+    # 0.15.27's). MARINA MADNESS at 64 px: the box's strip at 799 and 801,
+    # gone at 803 (0.15.27: 31c68643ab368dd3, 3641e66ba341096e).
+    add_test(NAME widescreen_title_card_leaves_the_margin
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 2445 --wide 53
+                --stage 300:7:0:0:2:7:0 --press 600:right:2600
+                --expect-hash 2430:8e6b5b6b5dd10061 --expect-hash 2442:013de96f03aeca8a
+                --expect-hash 2444:0b26e88913036660)
+    set_tests_properties(widescreen_title_card_leaves_the_margin PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "matches golden" FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
+    add_test(NAME widescreen_title_card_leaves_the_margin_64
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 804 --wide 64 --stage 300:4:1:0:2:7:0
+                --expect-hash 799:d07637f5793c4ac8 --expect-hash 801:47fddf2e6c110636
+                --expect-hash 803:3c1933ff7f3624c2)
+    set_tests_properties(widescreen_title_card_leaves_the_margin_64 PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "matches golden" FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
     add_test(NAME lockstep_widescreen_hud_flies_in
         COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 2460 --wide 53 --wide-bottom 16 --hud-edges --lockstep
                 --stage 300:7:0:0:2:7:0 --press 600:right:2600)
@@ -522,6 +753,23 @@ if(CHAOTIX_ROM AND EXISTS "${CHAOTIX_ROM}")
                 --min-centre-frames 1900 --stage 300:10:0:0:2:7:0
                 --press 1100:left:120 --press 1700:right:200)
     set_tests_properties(lockstep_special_stage_widescreen special_stage_centre_matches_4_3 PROPERTIES TIMEOUT 900)
+    # Issue #5: the stage's rings, spheres and stars are sprites, clipped to
+    # its 288 px picture, so they vanished at its 4:3 edges while the tube
+    # went on into the margins. Frame 1200 has rows of rings and spheres
+    # running out past both sides (0.15.24: a0a843c5b8f325ba, cut off). The
+    # wider clip changes only the picture: the 68K work RAM is the 4:3 run's
+    # on every frame.
+    set(_special_objects --stage 300:10:1:0:2:7:0 --press 450:left:300 --press 800:right:300)
+    add_test(NAME widescreen_special_stage_objects_in_the_margins
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1201 --wide 53 ${_special_objects}
+                --expect-hash 1200:0826c27c0571befd)
+    set_tests_properties(widescreen_special_stage_objects_in_the_margins PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "matches golden" FAIL_REGULAR_EXPRESSION "DOES NOT MATCH")
+    add_test(NAME special_stage_objects_centre_and_ram_match_4_3
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 2400 --wide 53 --compare-ram
+                --min-centre-frames 1900 ${_special_objects})
+    set_tests_properties(special_stage_objects_centre_and_ram_match_4_3 PROPERTIES TIMEOUT 900
+        PASS_REGULAR_EXPRESSION "RAM check: work RAM identical to 4:3 on 2400 frames")
     # Issue #21: played from a level (a giant ring), the special stage runs in
     # the level's game mode, 0x18. Set it so mid-stage: the margins must stay.
     add_test(NAME special_stage_is_widescreen_in_the_level_mode
@@ -1023,6 +1271,23 @@ if(CHAOTIX_ROM AND EXISTS "${CHAOTIX_ROM}")
                 --moves 0:1 --fuzz 7:700:5000 --lockstep)
     set_tests_properties(moves_stomp_lockstep PROPERTIES
         PASS_REGULAR_EXPRESSION "lockstep: 5000 frames bit-identical")
+    # This fork with Chaos Forms (upstream issue #146): both take a jump pressed
+    # in the air. With the form's conditions met, the transformation has the
+    # press (a ring goes each second, as in chaos_forms_transform_and_cost_a_ring_a_second),
+    # with the stomp and drop dash on for the character played; and the two together stay bit-identical.
+    add_test(NAME moves_with_chaos_forms_transform
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 1080 --chaos --moves 2:3
+                --level-select --stage 300:0:1:0:2:7:0 --cheat chaosrings
+                --poke 800:E009:3C --press 900:c:6 --press 912:c:6
+                --peek-every 1080:E008:2)
+    set_tests_properties(moves_with_chaos_forms_transform PROPERTIES TIMEOUT 600
+        PASS_REGULAR_EXPRESSION "peek 1080 E008 003A")
+    add_test(NAME moves_with_chaos_forms_lockstep
+        COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 3000 --chaos --moves 2:3 --lockstep
+                --level-select --stage 300:0:1:0:2:7:0 --cheat chaosrings
+                --poke 800:E009:3C --press 900:c:6 --press 912:c:6 --fuzz 7:1000:3000)
+    set_tests_properties(moves_with_chaos_forms_lockstep PROPERTIES TIMEOUT 900
+        PASS_REGULAR_EXPRESSION "lockstep: 3000 frames bit-identical")
     add_test(NAME moves_drop_dash_lockstep
         COMMAND chaotix_headless --rom "${CHAOTIX_ROM}" --frames 5000 --stage 300:0:1:0:0:7:0
                 --moves 0:2 --fuzz 11:700:5000 --lockstep)

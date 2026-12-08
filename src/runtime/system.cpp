@@ -3,6 +3,7 @@
 #include "cpu/m68k/m68k_interp.h"
 #include "runtime/moves.h"
 #include "runtime/patches.h"
+#include "runtime/chaos_forms.h"
 #include "runtime/divide.h"
 #include "audio/gain_ramp.h"
 #include "cpu/sh2/sh2_interp.h"
@@ -356,6 +357,7 @@ void Machine::start_line() {
         if (mars.fb_display != mars.fb_select_req) {
             mars.fb_display = mars.fb_select_req;
             if (sprites) sprites->flipped(*this);
+            card_exit::flipped(*this);
         }
         for (int c = 0; c < 2; ++c) mars.irq_pending[c] |= 0x08;
     }
@@ -393,6 +395,29 @@ void Machine::render_output_line(int src_line, int dst_row) {
     vdp.alt_cram = wide_active && lobby_alt ? lobby_cram : nullptr;
     vdp.alt_x0 = lobby_alt_x0;
     vdp.alt_x1 = lobby_alt_x1;
+    // The final boss's picture in plane A, worked out once a frame.
+    if (!wide_special || scene != patches::PolyScene::Boss) vdp.plane_a_hide_n = 0;
+    else if (src_line == 0) patches::boss_plane_a_margins(vdp, extra);
+    // A widened level's margins (black where nothing is there to show).
+    const patches::MarginCut level_cut =
+        extra && wide_active && !wide_special ? patches::margin_cut(*this, extra) : patches::MarginCut{};
+    // A room one screen wide (patches::kRoomFloorY).
+    const bool room = extra && wide_active && !wide_special && room_on;
+    vdp.room_left = room && lobby_room_left;
+    vdp.room_right = room && lobby_room_right;
+    vdp.room_floor_line = room_floor_line;
+    vdp.room_ext_n = room ? std::min(room_pillar_n, Vdp::kRoomExtMax) : 0;
+    for (int i = 0; i < vdp.room_ext_n; ++i) {
+        vdp.room_ext_x0[i] = room_pillar_x0[i], vdp.room_ext_x1[i] = room_pillar_x1[i];
+        vdp.room_ext_mirror[i] = room_pillar_mirror[i] == patches::kNoMirror ? Vdp::kNoMirror : room_pillar_mirror[i];
+        vdp.room_ext_src[i] = room_pillar_src[i], vdp.room_ext_period[i] = room_pillar_period[i];
+    }
+    // Left of the lobby's origin, plane B only (patches::MarginCut).
+    if (level_cut.backdrop > level_cut.left) {
+        vdp.plane_a_hide_n = 1;
+        vdp.plane_a_hide_x0[0] = -extra;
+        vdp.plane_a_hide_x1[0] = level_cut.backdrop - extra;
+    }
     vdp.shown_extra = wide_active ? extra : 0;
     vdp.shown_extra_bottom =
         wide_active && !wide_special ? std::clamp(wide_extra_bottom, 0, patches::kMaxWideExtraBottom) : 0;
@@ -465,6 +490,15 @@ void Machine::render_output_line(int src_line, int dst_row) {
         if (debug_layer == 1) row[x] = md[x];
         else if (debug_layer == 2 && !(show32x || ((p >> 24) == 0xFD && mdbg))) row[x] = 0xFFFF00FFu;
     }
+    if (room) {
+        // Beside a room: its planes alone, nothing of the 32X, and black below
+        // the floor row but for the pillars carried down (patches::kRoomFloorY).
+        auto beside = [&](int x) {
+            row[x] = vdp.room_black[x] ? 0xFF000000u : 0xFF000000u | (indexed ? cram_rgb[top[x] & 0x3F] : md[x]);
+        };
+        if (vdp.room_left) for (int x = 0; x < extra; ++x) beside(x);
+        if (vdp.room_right) for (int x = n - extra; x < n; ++x) beside(x);
+    }
     if (extra) {
         // Scenes without widescreen support: black side bars. In a level,
         // black out margin columns outside the level's camera range. The
@@ -474,7 +508,7 @@ void Machine::render_output_line(int src_line, int dst_row) {
         if (wide_special && !stage) cut = patches::MarginCut{};
         else if (stage) cut = src_line < patches::kSpecialRect[2] || src_line > patches::kSpecialRect[3]
                                     ? patches::MarginCut{extra, extra} : patches::MarginCut{};
-        else if (wide_active) cut = patches::margin_cut(*this, extra);
+        else if (wide_active) cut = level_cut;
         // The title's horizon (issue #77): the game draws it wider than the
         // screen, so its margins are shown as they are.
         else if (wide_enabled && patches::title_margins(*this)) cut = patches::MarginCut{};
@@ -509,7 +543,9 @@ void machine_sh2_hook(sh2::State* c, uint32_t pc) {
 } // namespace
 
 void Machine::run_frame() {
+    chaos_forms::begin_frame(*this);
     patches::begin_frame(*this);
+    card_exit::begin_frame(*this);
     // The sprite recorder's hooks, on the master SH-2 (the only one that
     // draws). Set every frame: a copy of a machine shares the recorder but
     // must report its own state.
@@ -517,7 +553,8 @@ void Machine::run_frame() {
     // kBonusItemReturn), before the recorder sees them.
     sh2::State& ms = sh2[0];
     const bool bonus = wide_special && patches::PolyScene(poly_scene) == patches::PolyScene::Bonus;
-    ms.hook = bonus ? machine_sh2_hook : sprites ? sprite_sh2_hook : nullptr;
+    // A widened level's polygons too (patches.h, level_polygon_margins).
+    ms.hook = bonus || level_poly_on ? machine_sh2_hook : sprites ? sprite_sh2_hook : nullptr;
     ms.hook_user = this;
     ms.hook_pcs = patches::kSh2Hooks;
     ms.hook_count = patches::kSh2HookCount;

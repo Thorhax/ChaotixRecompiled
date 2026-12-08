@@ -13,6 +13,7 @@
 #include "audio/sn76489.h"
 #include "audio/ym2612.h"
 #include "input/input.h"
+#include "runtime/card_exit.h"
 #include "runtime/rom.h"
 #include "runtime/stage_select.h"
 #include "runtime/vdp.h"
@@ -196,7 +197,7 @@ public:
     // set for all of them.
     uint8_t poly_scene = 0;
     bool results_table_patched = false;  // the results screen's polygons widened
-    bool bonus_clip_overridden = false;  // the bonus stage's blitter clip widened
+    bool bonus_clip_overridden = false;  // the bonus or special stage's blitter clip widened
     // The bonus stage's rings by radius (Vdp::radial_lut); render only.
     uint8_t radial_lut[512 * 4] = {};
     int radial_len = 0;
@@ -208,7 +209,35 @@ public:
     bool lobby_alt = false;
     int lobby_alt_x0 = 0, lobby_alt_x1 = 0;
     int lobby_cut_left = 0, lobby_cut_right = 0;
+    // A room one 4:3 screen wide (issue #5, patches::kRoomFloorY): on the
+    // sides it is cut on (lobby_room_*), its margins show the planes beside
+    // it above screen line room_floor_line and black below, but for its
+    // pillars (room_pillar_n of them: screen columns [room_pillar_x0,
+    // room_pillar_x1), mirrored about room_pillar_mirror or carried down from
+    // screen lines [room_pillar_src, + room_pillar_period)); lobby_fade_* is
+    // black still. Render only.
+    int lobby_fade_left = 0, lobby_fade_right = 0;
+    bool lobby_room_left = false, lobby_room_right = false;
+    bool room_on = false;
+    int room_floor_line = 0, room_pillar_n = 0;
+    int room_pillar_x0[6] = {}, room_pillar_x1[6] = {}, room_pillar_mirror[6] = {};
+    int room_pillar_src[6] = {}, room_pillar_period[6] = {};
+    // The ending's white scene is widened this frame (patches::ending_scene,
+    // issue #5): its margins are not cut. Render only.
+    bool ending_wide = false;
     int special_shift = 0;             // px its polygons are drawn right of true
+    // A widened level's margin for its polygons this frame (patches.h,
+    // level_polygon_margins), 0: none; worked out at the start of each frame.
+    int level_poly_margin = 0;
+    bool level_poly_on = false;  // margins or rows below: the hook draws
+    // The polygon the rasterizer is drawing in a widened level (render only:
+    // patches::fill_clears_margins): its fill word and rows.
+    bool level_poly_valid = false;
+    uint16_t level_poly_word = 0;
+    int level_poly_y0 = 0, level_poly_y1 = 0;
+    // The title card's pieces in a widened level's margins, carried on when
+    // the game deletes them there (runtime/card_exit.h); render only.
+    card_exit::State card_exit;
     int cull_shift = 0;                // pending d2 offset inside the ring cull patch
     bool plane_fill_clamped = true;    // last plane fill used the unmasked (clamped) form
     // A stage the host has asked the game to start (TIME ATTACK). A game mode
@@ -267,6 +296,21 @@ public:
     // still owes, and the speed in store (8.8 px a frame).
     struct Glide { int16_t pitch = 0, boost = 0, impulse = 0, speed = 0; };
     Glide glide[2] = {};
+    // Chaos Forms (runtime/chaos_forms.h). `chaos_forms` is a setting the app
+    // gives before every frame (off: the original game); the rest is the
+    // form's own bookkeeping and is in save states. `chaos_pal` is output
+    // only: the palette render_line32x shows while a form is on.
+    bool chaos_forms = false;
+    // Bit 0: the jump button was held the frame before. Bits 4-7: frames
+    // left in which the transformation's sound is pointed at its rising copy
+    // (chaos_forms.cpp). One byte, as the bool it was (format 3).
+    uint8_t chaos_jump_prev = 0;
+    uint8_t chaos_drain = 0;
+    uint16_t chaos_last_tick = 0;
+    uint16_t chaos_pal[256] = {};
+    // The sound effect a transformation asks for, 0 for the mod's own
+    // (chaos_forms::kTransformSound); a test setting, not in save states.
+    uint8_t chaos_sound = 0;
     // FOLLOW's note of where the player stood before the game put one of the
     // two back on the tether's circle; used and dropped by the next
     // instruction's hook, within the same routine, so never in a save state.
@@ -281,6 +325,11 @@ public:
     // since the host last drained them (patches.h, kSoundRequest).
     std::array<bool, 0x2A> music_replaced{};
     std::vector<uint8_t> music_events;
+    // Every sound the driver is asked for (the game's through kSoundRequest,
+    // the host's through patches::request_sound), kept only when log_sounds
+    // is on (chaotix_headless --sound-log), for the host to drain.
+    bool log_sounds = false;
+    std::vector<uint8_t> sound_log;
     // PWM samples replaced by files (audio/sample_mods.h): which samples the
     // host plays itself (the 32X is given the silent one instead), and the
     // notes the 68K has passed on since the host last took them, with when.

@@ -10,10 +10,12 @@
 // direct colour. Zero-byte suppression applies only to overwrite-image writes.
 #include "runtime/system.h"
 #include "runtime/character_mods.h"
+#include "runtime/chaos_forms.h"
 #include "runtime/patches.h"
 #include "runtime/same_bytes.h"
 #include "runtime/sprite_record.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace chaotix {
@@ -66,6 +68,8 @@ void Machine::render_line32x(int ln, uint32_t* all, int extra, bool wide_src, co
     // Character mods' colours (runtime/character_mods.h): a copy of the
     // palette with their entries substituted, likewise only for the picture.
     const uint16_t* pal = characters ? characters->display(mars.pal, sdram + CharacterPalettes::kOffsetBytes, patches::bonus_stage(*this)) : mars.pal;
+    // Chaos Forms' colours (runtime/chaos_forms.h), on top of the mods'.
+    pal = chaos_forms::display(*this, pal);
     // The palette's 256 entries encoded once, again only when it changed.
     if (enc32x_pri != int(pri) || !same_bytes(enc32x_pal, pal, sizeof enc32x_pal)) {
         for (int i = 0; i < 256; ++i) enc32x[i] = encode(pal[i], pri);
@@ -96,6 +100,25 @@ void Machine::render_line32x(int ln, uint32_t* all, int extra, bool wide_src, co
             else for (int x = 0; x < kNativeWidth; ++x) out[x] = enc[src[x]];
         } else {
             for (int x = 0; x < kNativeWidth; ++x) put(extra + x, enc[center[(p + uint32_t(x)) & 0x1FFFF]]);
+        }
+        // The title card's pieces the game has deleted in the margins, still
+        // leaving (runtime/card_exit.h), in the colours they were drawn in.
+        // An entry the game has not changed since is shown as the picture
+        // shows it, with the character mods' and Chaos Forms' colours.
+        if (wide_src && card_exit.overlay_on && ln >= 0 && ln < card_exit::kOverlayRows) {
+            const uint32_t* ov = card_exit.overlay.data() + ln * card_exit::kOverlayCols + card_exit::kOverlayLeft;
+            auto over = [&](int x) {
+                const uint32_t v = ov[x];
+                if (!v) return;
+                const uint16_t colour = uint16_t(v);
+                const uint8_t index = uint8_t(v >> 17);
+                put(x + extra, mars.pal[index] == colour ? enc[index] : encode(colour, pri));
+            };
+            const int e = std::min(extra, card_exit::kOverlayLeft);
+            for (int x = -e; x < 0; ++x) over(x);
+            for (int x = kNativeWidth; x < kNativeWidth + e; ++x) over(x);
+            if (ln >= kActiveLines)
+                for (int x = 0; x < kNativeWidth; ++x) over(x);
         }
         break;
     }

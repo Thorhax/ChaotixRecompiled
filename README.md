@@ -123,6 +123,11 @@ Settings live in the user data directory (`Config/chaotix.ini`), saves in
 `~/Library/Application Support/ChaotixRecompiled/ChaotixRecompiled` on macOS
 and the app's Documents on iOS (the Files app's On My iPhone > Chaotix).
 
+To move saves to another device or give them to a friend, use OPTIONS > SAVE
+DATA: EXPORT SAVES writes your progress (DATA saves, awards, save states,
+ghosts, splits) to one `.zip` file, and IMPORT SAVES reads one back, keeping
+the saves it replaces under `Backups/`. See [docs/SAVE_DATA.md](docs/SAVE_DATA.md).
+
 | Key | Action |
 |---|---|
 | Arrows | D-pad |
@@ -454,6 +459,16 @@ SOLO. TIME ATTACK always plays the original tether, and achievements are not
 earned while any of these is changed (NONE included). See
 [docs/RING_TETHER.md](docs/RING_TETHER.md) for how the tether works.
 
+## Chaos Forms
+
+With all six Chaos Rings, 50 rings and a jump pressed again in the air, both
+characters turn into their Chaos Forms: invincibility and speed shoes together,
+no music, a pulsing new palette, and one ring lost every second until none are
+left. A built-in mod by mechasalesman, off until turned on in OPTIONS > EXTRAS >
+MODS (BUILT-IN MODS). See
+[docs/CHAOS_FORMS.md](docs/CHAOS_FORMS.md); the ALL CHAOS RINGS cheat is in
+OPTIONS > EXTRAS > CHEATS.
+
 ## Netplay (online two-player)
 
 NETPLAY on the front menu plays the game's two-player mode with a friend on
@@ -639,7 +654,7 @@ open your game is held, untouched, and it carries on when you leave. See
   so code the traces never reached can still be read.
 - `chaotix_recomp --rom <rom> --coverage f.cov --out generated` — the recompiler.
 - `chaotix_headless --rom <rom> --frames N [--wide E] [--wide-bottom R]
-  [--lockstep] [--compare-native] [--shot F] [--press F:btn:dur] [--coverage f]
+  [--lockstep] [--compare-native] [--compare-ram] [--shot F] [--press F:btn:dur] [--coverage f]
   [--stage F:PLACE:LEVEL:TIME:PLAYER:COMBI:PLAYERS] [--replay-input f]
   [--trace ...]` — deterministic headless execution and validation. `--stage`
   asks the game to start a level the way the front end's TIME ATTACK does, and
@@ -649,6 +664,10 @@ open your game is held, untouched, and it carries on when you leave. See
   requests LEVEL SELECT ones and prints the scene reached and when the level
   is over (`--level-select-none`: with PARTNER NONE). `--lobby-partner ID|none` and
   `--lobby-time 0-3` stand in for the lobby shortcuts' choices.
+  `--compare-native` runs a 4:3 machine beside a widescreen one and checks
+  that the centre of the picture is the same; `--compare-ram` also checks
+  that the 68K work RAM is the same after every frame (widescreen changed
+  only the picture).
 - `chaotix_headless --ghost-record FILE` writes a `--stage` or replayed run
   as a TIME ATTACK ghost when it ends, and `--ghost FILE` races one, drawn
   into the shots (`--ghost-log N` prints where it is; docs/GHOSTS.md).
@@ -659,6 +678,10 @@ open your game is held, untouched, and it carries on when you leave. See
   (`--speedrun-start FRAME` starts a run by hand) and prints its starts,
   splits and resets; `--input-display` draws the input display into the shots
   (docs/SPEEDRUN.md).
+- `chaotix_headless --sound-log` prints every sound the driver is asked for
+  (`sound FRAME ID`), `--sound FRAME:ID` asks for a sound effect before that
+  frame, and `--peek-z80-every N:ADDR:BYTES` prints Z80 RAM as `--peek-every`
+  prints 68K work RAM (docs/CHAOS_FORMS.md).
 - `chaotix_headless --save-state FRAME:FILE` writes a save state after that
   frame and `--load-state FILE` starts from one (the run then goes on to
   `--frames`); `--state-hash-every N` prints a fingerprint of the whole
@@ -739,15 +762,20 @@ people below. Thank you all: every report here led to a fix or a feature.
   [#33](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/33),
   [#35](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/35)).
 - **[mechasalesman](https://github.com/mechasalesman)**: widescreen in the
-  lobby, cheats, and AMAZING ARENA's boss freezing in widescreen
+  lobby, cheats, AMAZING ARENA's boss freezing in widescreen, and the
+  Chaos Forms built-in mod, which they wrote, and the monitors' music
+  during a form
   ([#13](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/13),
   [#20](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/20),
+  [#146](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/146),
   [#147](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/147)).
 - **[Abdouxgo](https://github.com/Abdouxgo)**: 32-bit Android, the icon
-  suggestion, and replaced music starting over when the game asks for it again
+  suggestion, replaced music starting over when the game asks for it again,
+  and moving saves between devices (OPTIONS > SAVE DATA)
   ([#19](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/19),
   [#22](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/22),
-  [#143](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/143)).
+  [#143](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/143),
+  [#157](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/157)).
 - **[ZacOnGH](https://github.com/ZacOnGH)**: the Linux build
   ([#23](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/23)).
 - **[CooliKnucx](https://github.com/CooliKnucx)**: touch control images, the
@@ -775,6 +803,11 @@ people below. Thank you all: every report here led to a fix or a feature.
 - **[stuffinix](https://github.com/stuffinix)**: the touch joystick
   ([#30](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/30)).
 - **[DanKorell](https://github.com/DanKorell)**: the lines in the menu text
+  ([#5](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/5)).
+- **[Shaddytheguy](https://github.com/Shaddytheguy)**: widescreen problems in
+  the special stage, AMAZING ARENA's clocks, the title cards, the final
+  boss, the lobby's entrance, the Combi Catcher and stage select rooms and
+  the ending's white scenes
   ([#5](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/5)).
 - **[Heartic12](https://github.com/Heartic12)**: the special stage lag on a
   slow PC ([#31](https://github.com/YuutaTsubasa/ChaotixRecompiled/issues/31)).

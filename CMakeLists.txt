@@ -8,7 +8,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 else()
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 endif()
-project(ChaotixRecompiled VERSION 0.15.23 LANGUAGES C CXX)
+project(ChaotixRecompiled VERSION 0.15.28 LANGUAGES C CXX)
 if(APPLE)
     # SDL's Cocoa and UIKit code, and the iOS document picker.
     enable_language(OBJC OBJCXX)
@@ -49,10 +49,12 @@ add_library(chaotix_runtime STATIC
     src/runtime/rom_patch.cpp
     src/runtime/system.cpp
     src/runtime/patches.cpp
+    src/runtime/card_exit.cpp
     src/runtime/stage_select.cpp
     src/runtime/lobby.cpp
     src/runtime/tether.cpp
     src/runtime/moves.cpp
+    src/runtime/chaos_forms.cpp
     src/runtime/title_hold.cpp
     src/runtime/md_bus.cpp
     src/runtime/sh2_bus.cpp
@@ -96,6 +98,7 @@ add_library(chaotix_runtime STATIC
     src/frontend/backdrop.cpp
     src/frontend/portrait.cpp
     src/frontend/ghost.cpp
+    src/frontend/save_transfer.cpp
     src/input/input.cpp
     src/input/touch_controls.cpp
     src/net/rollback.cpp
@@ -314,7 +317,7 @@ if(CHAOTIX_BUILD_FRONTEND)
         # releases were named after upstream's version (0.15.23-switch.2);
         # upstream's own, which save states are checked against, is still
         # PROJECT_VERSION.
-        set(CHAOTIX_SWITCH_VERSION "1.0.3")
+        set(CHAOTIX_SWITCH_VERSION "1.0.4")
         # No RomFS: the .nro must never carry the game. Players put their own
         # ROM on the SD card.
         nx_generate_nacp(

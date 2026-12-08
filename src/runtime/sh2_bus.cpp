@@ -150,6 +150,9 @@ void Machine::fb_write(uint32_t off, uint32_t v, int size, bool overwrite) {
 // of a 512-byte frame buffer line go to the host-side margin shadow.
 void Machine::fb_write_wide(uint8_t* fb, uint32_t off, uint32_t v, int size) {
     uint8_t* shadow = fb_margin[mars.fb_display ^ 1];
+    // The title card's sprites are drawn by the master SH-2 (card_exit.h):
+    // a write by the slave or the 68K is never theirs.
+    const int card_piece = sh2_slice_[0].running ? card_exit.current : 0;
     for (int i = 0; i < size; ++i) {
         uint8_t b = uint8_t(v >> (8 * (size - 1 - i)));
         if (!b) continue;
@@ -157,8 +160,13 @@ void Machine::fb_write_wide(uint8_t* fb, uint32_t off, uint32_t v, int size) {
         const int32_t rel = int32_t(o) - int32_t(patches::kFbLineBase);
         const int fline = rel >= 0 ? rel / int32_t(patches::kFbLineStride) : -1;
         const bool off_line = fline < 0 || fline >= kActiveLines;
-        if (off_line || (uint32_t(rel) & (patches::kFbLineStride - 1)) >= uint32_t(kNativeWidth)) shadow[o] = b;
-        else fb[o] = b;
+        if (off_line || (uint32_t(rel) & (patches::kFbLineStride - 1)) >= uint32_t(kNativeWidth)) {
+            shadow[o] = b;
+            if (card_exit.running) card_exit::wrote(*this, o, card_piece);
+        } else {
+            fb[o] = b;
+            if (card_exit.running && card_piece) card_exit::wrote_native(*this, o);
+        }
     }
 }
 
@@ -207,12 +215,14 @@ void Machine::fb_margin_clear_line(uint32_t line_off, uint16_t fill) {
             if (x == 0) x = kNativeWidth;
             uint32_t o = (base + uint32_t(x)) & 0x1FFFF;
             shadow[o] = uint8_t((o & 1) ? fill : fill >> 8);
+            if (card_exit.running) card_exit::wrote(*this, o, 0);
         }
     };
     auto clear_full = [&](uint32_t base) {
         for (int x = -patches::kMaxWideExtra; x < kNativeWidth + patches::kMaxWideExtra; ++x) {
             uint32_t o = (base + uint32_t(x)) & 0x1FFFF;
             shadow[o] = uint8_t((o & 1) ? fill : fill >> 8);
+            if (card_exit.running) card_exit::wrote(*this, o, 0);
         }
     };
     clear_margins(line_off);
@@ -347,7 +357,8 @@ void Machine::vdp32x_write(uint32_t off, uint32_t v, int size) {
             uint32_t o = (addr & 0xFFFF) * 2;
             fb[o] = uint8_t(mars.fill_data >> 8);
             fb[o + 1] = uint8_t(mars.fill_data);
-            if (wide_active && ((o - patches::kFbLineBase) & (patches::kFbLineStride - 1)) == 0)
+            if (wide_active && ((o - patches::kFbLineBase) & (patches::kFbLineStride - 1)) == 0 &&
+                patches::fill_clears_margins(*this, o, mars.fill_len + 1u - i, mars.fill_data))
                 fb_margin_clear_line(o, mars.fill_data);
             addr = (addr & 0xFF00) | ((addr + 1) & 0xFF);
         }
@@ -363,6 +374,7 @@ void Machine::vdp32x_write(uint32_t off, uint32_t v, int size) {
             if (mars.fb_display != mars.fb_select_req) {
                 mars.fb_display = mars.fb_select_req;
                 if (sprites) sprites->flipped(*this);
+                card_exit::flipped(*this);
             }
         }
         break;

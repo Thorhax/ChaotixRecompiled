@@ -100,9 +100,10 @@ template <class A> void transfer(A& a, Machine& m, unsigned flags) {
     a(m.stage_request.player); a(m.stage_request.combi); a(m.stage_request.two_players);
     a(m.stage_pending);
     a(m.tether_called);  // runtime/tether.h (format 2)
-    a(m.move_state);     // runtime/moves.h (format 3, this fork)
-    a(m.glide_fall);     // (format 4, this fork)
-    for (auto& g : m.glide) { a(g.pitch); a(g.boost); a(g.impulse); a(g.speed); }  // (format 5, this fork)
+    a(m.chaos_forms); a(m.chaos_jump_prev); a(m.chaos_drain); a(m.chaos_last_tick);  // runtime/chaos_forms.h (format 3)
+    a(m.move_state);     // runtime/moves.h (format 4, this fork)
+    a(m.glide_fall);     // (format 5, this fork)
+    for (auto& g : m.glide) { a(g.pitch); a(g.boost); a(g.impulse); a(g.speed); }  // (format 6, this fork)
     a(m.fb_margin);
     // Memory.
     a(m.wram); a(m.sdram); a(m.zram); a(m.bios_stub);
@@ -239,6 +240,8 @@ bool deserialize(Machine& m, const uint8_t* data, size_t n, unsigned flags, std:
     m.remap_sh2();
     // The recorded sprite lists described the frame buffers just replaced.
     if (m.sprites) m.sprites->reset();
+    // So did what the title card left in the margins (card_exit.h).
+    card_exit::reset(m);
     return true;
 }
 

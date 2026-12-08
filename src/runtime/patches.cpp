@@ -1,6 +1,9 @@
 // Runtime game patches (see patches.h).
 #include "runtime/patches.h"
+#include "runtime/card_exit.h"
+#include "runtime/chaos_forms.h"
 #include "runtime/lobby.h"
+#include "runtime/sprite_record.h"
 #include "runtime/system.h"
 #include "runtime/moves.h"
 #include "runtime/tether.h"
@@ -19,6 +22,13 @@ inline void set_low_byte(uint32_t& r, uint32_t v) { r = (r & 0xFFFFFF00u) | (v &
 
 inline uint16_t wram16(const Machine& m, uint32_t a) {
     return uint16_t(m.wram[a] << 8 | m.wram[a + 1]);
+}
+
+// WORLD ENTRANCE 3-6 by number: the ending's scenes, or the bonus stage's
+// load (ending_scene tells them apart).
+bool ending_level(const Machine& m) {
+    const uint16_t level = wram16(m, kSceneLevel);
+    return wram16(m, kSceneZone) == kWorldEntrance && level > kFinalBossLevel && level <= kLastEndingLevel;
 }
 
 // Issue #36: more copies of a backdrop object's two pieces in the margins
@@ -58,6 +68,21 @@ void extend_backdrop(Machine& m, m68k::State* c) {
     c->a[5] = a5;
 }
 
+} // namespace
+
+bool request_sound(Machine& m, uint8_t id) {
+    if (id < kFirstSoundEffect || id >= 0x80) return false;
+    if (m.log_sounds) m.sound_log.push_back(id);
+    for (uint32_t i = 0; i < 3; ++i)
+        if (!m.zram[kZ80SoundQueue + i]) {
+            m.zram[kZ80SoundQueue + i] = id;
+            return true;
+        }
+    return false;
+}
+
+namespace {
+
 void m68k_hook(m68k::State* c, uint32_t pc) {
     Machine* m = static_cast<Machine*>(c->hook_user);
     switch (pc) {
@@ -69,8 +94,10 @@ void m68k_hook(m68k::State* c, uint32_t pc) {
         // setting rather than from the current margin: the margins follow the
         // window, and a window resized during a level would otherwise leave
         // that level in 4:3 until the next load.
-        // The ending's scenes in WORLD ENTRANCE are left native (wide_zone).
-        m->plane_shift = plane_shift_for(m->wide_enabled && wide_zone(*m) ? kMaxWideExtra : 0);
+        // WORLD ENTRANCE 7 (a black screen) is left native (wide_zone). The
+        // ending's scenes are told apart from the bonus stage's load by their
+        // empty planes (ending_scene), which are only drawn after this.
+        m->plane_shift = plane_shift_for(m->wide_enabled && (wide_zone(*m) || ending_level(*m)) ? kMaxWideExtra : 0);
         // Also how a scene change is told apart from a level that has merely
         // stopped (see wide_scene_active): a new scene redraws the planes.
         m->full_redraw_frame = m->frame_count;
@@ -81,10 +108,19 @@ void m68k_hook(m68k::State* c, uint32_t pc) {
         m->level_scene = scene_key(*m);
         return;
     case kSoundRequest: {
+        // Issue #146: an invincibility monitor taken in a Chaos Form asks
+        // for no music (runtime/chaos_forms.h). The id becomes kQuietSound,
+        // which the routine puts in a free slot as a sound effect and
+        // kSoundDone takes out again before the Z80 sees it.
+        if (chaos_forms::quiet_request(*m, uint8_t(c->d[0]), m68k::rd32(c, c->a[7] + 4))) {
+            set_low_byte(c->d[0], chaos_forms::kQuietSound);
+            return;
+        }
         // Music the host replaces with a file of its own: the driver is told
         // to stop its music instead, so its sound effects still play. The
         // request itself goes to the host either way (audio/music_mods.h).
         const uint8_t id = uint8_t(c->d[0]);
+        if (m->log_sounds) m->sound_log.push_back(id);
         if (id != 0 && (id < kFirstSoundEffect || id == kSoundLowerMusic || id == kSoundStopMusic)) {
             // Only the newest matter; a machine nobody drains stays small.
             if (m->music_events.size() >= 64) m->music_events.erase(m->music_events.begin());
@@ -93,6 +129,21 @@ void m68k_hook(m68k::State* c, uint32_t pc) {
         }
         return;
     }
+    case kSoundDone:
+        // The bus is still held: the quiet request's slot is freed again.
+        if (uint8_t(c->d[0]) == chaos_forms::kQuietSound && chaos_forms::quiet_request(*m, uint8_t(c->d[0]), m68k::rd32(c, c->a[7])))
+            for (uint32_t i = 0; i < 3; ++i)
+                if (m->zram[kZ80SoundQueue + i] == chaos_forms::kQuietSound) m->zram[kZ80SoundQueue + i] = 0;
+        return;
+    case kShoesTempo:
+        // A speed shoes monitor in a Chaos Form: the music's speed is kept
+        // in d0, which this routine does not use and its caller ($890170)
+        // restores, and put back once the monitor has set it.
+        if (chaos_forms::quiet_monitors(*m)) set_low_byte(c->d[0], m->zram[kZ80MusicTempo]);
+        return;
+    case kShoesTempoDone:
+        if (chaos_forms::quiet_monitors(*m)) m->zram[kZ80MusicTempo] = uint8_t(c->d[0]);
+        return;
     case kPiecesDone:
         extend_backdrop(*m, c);
         return;
@@ -176,7 +227,8 @@ void m68k_hook(m68k::State* c, uint32_t pc) {
     if (pc == kCamClampBottom) {
         // The extra rows are below the screen, so only the bottom bound moves.
         const int e = std::clamp(m->wide_extra_bottom, 0, kMaxWideExtraBottom);
-        if (!e || !wide_zone(*m)) return;
+        // The ending's camera is left alone, as the lobby's X.
+        if (!e || !wide_zone(*m) || ending_level(*m)) return;
         const int bottom = int16_t(m68k::rd16(c, c->a[1] + 0xC));
         const int top = int16_t(m68k::rd16(c, c->a[1] + 0xE));
         set_low_word(c->d[1], uint32_t(std::max(bottom - e, top)));
@@ -247,6 +299,14 @@ void write_special_rect(Machine& m, int16_t left, int16_t right) {
 
 // The rectangle the widened scene had before (the stage's, or the screen's).
 const int16_t* native_rect(PolyScene k) { return k == PolyScene::Stage ? kSpecialRect : kFullRect; }
+
+// The blitters' clip the widened scene had before: the stage keeps its
+// sprites to its own picture (kSpecialSpriteClip), the bonus stage to the
+// screen.
+ClipRect native_clip(PolyScene k) {
+    if (k == PolyScene::Stage) return {kSpecialSpriteClip[0], kSpecialSpriteClip[1], 0};
+    return {0, 320, 0};
+}
 
 // Our widened rectangle for a scene of this kind is still in place: the game
 // has not set another.
@@ -492,7 +552,79 @@ bool bonus_tunnel(const Machine& m, uint8_t* lut) {
     return true;
 }
 
+bool fill_clears_margins(const Machine& m, uint32_t line_off, uint32_t words, uint16_t data) {
+    if (words < kMarginClearWords) return false;
+    if (words > kMarginClearWords || !m.level_poly_valid || data != m.level_poly_word) return true;
+    const int y = int((line_off - kFbLineBase) / kFbLineStride);
+    return y < m.level_poly_y0 || y > m.level_poly_y1;
+}
+
+void level_polygon_margins(Machine& m, const sh2::State& c) {
+    // Whatever this draws is not the title card's last sprite (card_exit.h),
+    // even when it returns before card_exit::polygon looks at it.
+    m.card_exit.current = 0;
+    const int e = m.level_poly_margin;
+    if (!m.level_poly_on || m.wide_special || c.id != 0 || sdram16(m, kSh2Polygon & 0x3FFFF) != kSh2PolygonCode) return;
+    m.level_poly_valid = false;
+    if (!rect_is(m, kFullRect)) return;  // the game's own clip: it is the native one only at full screen
+    // The polygon, in SDRAM (cached or cache-through).
+    const uint32_t a = c.r[1];
+    if (((a >> 24) & 0xDF) != 0x06) return;
+    auto byte = [&](uint32_t k) { return m.sdram[(a + k) & 0x3FFFF]; };
+    auto word = [&](uint32_t k) { return int(int16_t(byte(k) << 8 | byte(k + 1))); };
+    const int n = byte(0);
+    constexpr int kMaxVertices = 16;
+    if (n < 3 || n > kMaxVertices) return;
+    int vx[kMaxVertices], vy[kMaxVertices], xmin = INT32_MAX, xmax = INT32_MIN, ymin = INT32_MAX, ymax = INT32_MIN;
+    for (int i = 0; i < n; ++i) {
+        vx[i] = word(1 + 4 * uint32_t(i));
+        vy[i] = word(3 + 4 * uint32_t(i));
+        xmin = std::min(xmin, vx[i]), xmax = std::max(xmax, vx[i]);
+        ymin = std::min(ymin, vy[i]), ymax = std::max(ymax, vy[i]);
+    }
+    // The title card's box and plaque edges are such polygons (card_exit.h).
+    const int piece = card_exit::polygon(m, n, vx, vy, uint16_t(c.r[13]));
+    // Its spans, for fill_clears_margins.
+    m.level_poly_valid = true;
+    m.level_poly_word = uint16_t(c.r[13]);
+    m.level_poly_y0 = ymin;
+    m.level_poly_y1 = ymax;
+    const int eb = std::clamp(m.wide_extra_bottom, 0, kMaxWideExtraBottom);
+    const int top = kFullRect[2], bottom = kFullRect[3] + eb;
+    // Wholly inside the native columns and rows: nothing for the margins.
+    if (xmin >= 0 && xmax < kNativeWidth && ymax <= kFullRect[3]) return;
+    if (xmax < -e || xmin >= kNativeWidth + e || ymax < top || ymin > bottom) return;
+    uint8_t* shadow = m.fb_margin[m.mars.fb_display ^ 1];
+    const uint8_t fill[2] = {uint8_t(c.r[13] >> 8), uint8_t(c.r[13])};
+    // Each row's span, as the rasterizer steps its edges: x in 8.8 from the
+    // upper vertex, rounded, over the rows the edge covers.
+    for (int y = std::max(ymin, top); y <= std::min(ymax, bottom); ++y) {
+        int left = INT32_MAX, right = INT32_MIN;
+        for (int i = 0; i < n; ++i) {
+            int x0 = vx[i], y0 = vy[i], x1 = vx[(i + 1) % n], y1 = vy[(i + 1) % n];
+            if (y0 > y1) std::swap(x0, x1), std::swap(y0, y1);
+            if (y < y0 || y > y1 || y0 == y1) continue;
+            const int x = int(((int64_t(x0) << 8) + 127 + int64_t(x1 - x0) * (y - y0) * 256 / (y1 - y0)) >> 8);
+            left = std::min(left, x), right = std::max(right, x);
+        }
+        if (left > right) continue;
+        const bool below = y > kFullRect[3];
+        const uint32_t line = kFbLineBase + uint32_t(y) * kFbLineStride;
+        for (int x = std::max(left, -e); x <= std::min(right, kNativeWidth - 1 + e); ++x) {
+            if (!below && x >= 0 && x < kNativeWidth) continue;  // the game's own pixels
+            const uint32_t o = (line + uint32_t(x)) & 0x1FFFF;
+            const uint8_t b = fill[o & 1];
+            shadow[o] = b;
+            if (m.card_exit.running) card_exit::wrote(m, o, piece);
+            if (m.sprites && m.sprites->tracks_writes()) m.sprites->margin_write(m, o, b);
+        }
+    }
+}
+
 void sh2_hook(Machine& m, sh2::State& c, uint32_t pc) {
+    if (pc == kSh2Polygon) { level_polygon_margins(m, c); return; }
+    // The title card's sprites (card_exit.h).
+    if (m.card_exit.running) card_exit::blit(m, c, pc);
     if (pc != kSh2BlitScaled || c.id != 0 || c.pr != kBonusItemReturn) return;
     if (!m.wide_special || PolyScene(m.poly_scene) != PolyScene::Bonus) return;
     // As far right as the centre the handler was given.
@@ -525,6 +657,46 @@ uint64_t scene_key(const Machine& m) {
 bool final_boss_active(const Machine& m) {
     if (wram16(m, kSceneZone) != kWorldEntrance || wram16(m, kSceneLevel) != kFinalBossLevel) return false;
     return special_projection_loaded(m) && (special_rect_is_ours(m, PolyScene::Boss) || rect_is(m, kFullRect));
+}
+
+void boss_plane_a_margins(Vdp& v, int extra) {
+    v.plane_a_hide_n = 0;
+    // One full-screen scroll value, a 64-column plane.
+    if (extra <= 0 || (v.reg[11] & 3) != 0 || (v.reg[16] & 3) != 1) return;
+    constexpr int kCols = 64, kRing = kCols * 8;
+    const int rows = 32 << ((v.reg[16] >> 4) & 1);
+    const uint32_t nt = uint32_t(v.reg[2] & 0x38) << 10;
+    bool used[kCols] = {};
+    int n_used = 0;
+    for (int c = 0; c < kCols; ++c) {
+        for (int r = 0; r < rows && !used[c]; ++r) {
+            const uint32_t a = (nt + 2 * uint32_t(r * kCols + c)) & 0xFFFF;
+            used[c] = ((v.vram[a] << 8 | v.vram[(a + 1) & 0xFFFF]) & 0x7FF) != 0;
+        }
+        n_used += used[c];
+    }
+    if (n_used == 0 || n_used == kCols) return;
+    // The picture is what the longest run of empty columns leaves: it starts
+    // right after that run.
+    int best = 0, best_end = 0;
+    for (int c = 0, run = 0; c < 2 * kCols; ++c) {
+        run = used[c % kCols] ? 0 : run + 1;
+        if (run > best) { best = std::min(run, kCols); best_end = c % kCols; }
+    }
+    const int start = (best_end + 1) % kCols, width = 8 * (kCols - best);
+    const int hscroll = (v.vram[(uint32_t(v.reg[13] & 0x3F) << 10) & 0xFFFF] << 8 |
+                         v.vram[((uint32_t(v.reg[13] & 0x3F) << 10) + 1) & 0xFFFF]) & 0x3FF;
+    // Screen X of its left edge, once round the ring at a time.
+    int x0 = (8 * start + hscroll) % kRing;
+    while (x0 > -extra - width) x0 -= kRing;
+    for (x0 += kRing; x0 < kNativeWidth + extra; x0 += kRing) {
+        const int x1 = x0 + width;
+        if (x1 <= -extra || (x1 > 0 && x0 < kNativeWidth)) continue;  // out of view, or continues the 4:3 one
+        if (v.plane_a_hide_n == 2) break;
+        v.plane_a_hide_x0[v.plane_a_hide_n] = std::max(x0, -extra);
+        v.plane_a_hide_x1[v.plane_a_hide_n] = std::min(x1, kNativeWidth + extra);
+        ++v.plane_a_hide_n;
+    }
 }
 
 bool in_lobby(const Machine& m) {
@@ -564,8 +736,9 @@ void lobby_margins(Machine& m, int e) {
     m.lobby_alt = false;
     m.lobby_alt_x0 = m.lobby_alt_x1 = 0;
     const int x = camera_x(m);
-    // Rooms narrower than the view: black outside the range the camera is
-    // held to, the part of the layout the 4:3 view can show from there. The
+    // Rooms narrower than the view: cut outside the range the camera is
+    // held to, the part of the layout the 4:3 view can show from there (since
+    // issue #5 only below the corridor, room_margins). The
     // stage select room's range is one point (2816..2816): its margins would
     // show the corridor and the outdoor entrance beside it, and as the room
     // scrolls down, blocks the engine never draws. A wider range is no room:
@@ -575,6 +748,11 @@ void lobby_margins(Machine& m, int e) {
     const bool room = r.right - r.left < 2 * e;
     m.lobby_cut_left = room ? std::clamp(e - (x - r.left), 0, e) : 0;
     m.lobby_cut_right = room ? std::clamp(x + e - r.right, 0, e) : 0;
+    // Issue #5: such a room is one 4:3 screen wide, and those margins show
+    // what is beside it as the corridor shows it (room_margins).
+    m.lobby_room_left = m.lobby_cut_left > 0;
+    m.lobby_room_right = m.lobby_cut_right > 0;
+    m.lobby_fade_left = m.lobby_fade_right = 0;
     // Which area's colours the game shows: the one whose table matches lines
     // 0 and 1 but for the few it cycles. The area by plane A's X first; the
     // palette follows it a frame later.
@@ -603,6 +781,8 @@ void lobby_margins(Machine& m, int e) {
         const int rk = by_x < kLobbyAreas - 1 ? std::clamp(x + e - kLobbyBounds[by_x], 0, e) : 0;
         m.lobby_cut_left = std::max(m.lobby_cut_left, lk);
         m.lobby_cut_right = std::max(m.lobby_cut_right, rk);
+        m.lobby_fade_left = lk;
+        m.lobby_fade_right = rk;
         return;
     }
     if (!left && !right) return;
@@ -613,6 +793,25 @@ void lobby_margins(Machine& m, int e) {
     m.lobby_alt = true;
     m.lobby_alt_x0 = left ? 0 : kNativeWidth + 2 * e - right;
     m.lobby_alt_x1 = left ? left : kNativeWidth + 2 * e;
+}
+
+void room_margins(Machine& m) {
+    m.room_on = true;
+    // The screen line of world row kRoomFloorY.
+    m.room_floor_line = kRoomFloorY - camera_y(m);
+    m.room_pillar_n = 0;
+    const CameraRange r = camera_range(m);
+    if (r.left != r.right) return;
+    const int x0 = r.left - camera_x(m);
+    for (const RoomPillar& p : kRoomPillars) {
+        if (p.room_x != r.left || m.room_pillar_n == kMaxRoomPillars) continue;
+        const int i = m.room_pillar_n++;
+        m.room_pillar_x0[i] = x0 + p.x0;
+        m.room_pillar_x1[i] = x0 + p.x1;
+        m.room_pillar_mirror[i] = p.mirror == kNoMirror ? kNoMirror : x0 + p.mirror;
+        m.room_pillar_src[i] = p.row0 - camera_y(m);
+        m.room_pillar_period[i] = p.period;
+    }
 }
 
 bool title_margins(const Machine& m) { return wram16(m, kGameMode) == title_hold::kModeTitle; }
@@ -649,8 +848,21 @@ bool wide_zone(const Machine& m) {
     return wram16(m, kSceneLevel) <= kFinalBossLevel;
 }
 
+bool ending_scene(const Machine& m) {
+    if (!ending_level(m)) return false;
+    // Both planes' name tables (64 x 32 cells in WORLD ENTRANCE) hold no tile.
+    const Vdp& v = m.vdp;
+    if (v.reg[16] != kLevelPlaneSize) return false;
+    for (const uint32_t nt : {uint32_t(v.reg[2] & 0x38) << 10, uint32_t(v.reg[4] & 7) << 13})
+        for (uint32_t i = 0; i < 64 * 32; ++i) {
+            const uint32_t a = (nt + 2 * i) & 0xFFFF;
+            if ((v.vram[a] << 8 | v.vram[(a + 1) & 0xFFFF]) & 0x7FF) return false;
+        }
+    return true;
+}
+
 bool wide_scene_active(const Machine& m) {
-    if (!wide_zone(m)) return false;
+    if (!wide_zone(m) && !ending_scene(m)) return false;
     // INTRODUCTION's first encounter parks Eggman at screen X=-49 while the
     // script continues, and stages Metal Sonic outside the native view too.
     // $8A6CB8 sets C21C bit2 when that sequence starts; level initialization
@@ -687,11 +899,17 @@ MarginCut margin_cut(const Machine& m, int extra) {
     // can; where a room is narrower than the view the margins show the tiles
     // the engine streamed anyway, which continue the room's scenery.
     MarginCut c;
-    c.left = std::clamp(extra - camera_x(m), 0, extra);
+    // The ending's planes are empty: nothing in the ring to hide.
+    if (m.ending_wide) return c;
+    const int origin = std::clamp(extra - camera_x(m), 0, extra);
+    c.left = origin;
     if (in_lobby(m)) {
-        // WORLD ENTRANCE: worked out for this frame by lobby_margins.
-        c.left = std::max(c.left, std::min(m.lobby_cut_left, extra));
-        c.right = std::min(m.lobby_cut_right, extra);
+        // WORLD ENTRANCE: worked out for this frame by lobby_margins. Left of
+        // the origin, plane B's outdoor picture (see MarginCut). A room's
+        // repeated sides are black only for a fade.
+        c.left = std::min(m.room_on && m.lobby_room_left ? m.lobby_fade_left : m.lobby_cut_left, extra);
+        c.backdrop = std::max(origin, c.left);
+        c.right = std::min(m.room_on && m.lobby_room_right ? m.lobby_fade_right : m.lobby_cut_right, extra);
     }
     return c;
 }
@@ -739,9 +957,10 @@ void begin_frame(Machine& m) {
         set_bonus_centre(m, 0);
         if (m.results_table_patched && results_table(m, m.special_shift)) results_table(m, 0, m.sdram);
         if (m.bonus_clip_overridden) {
-            const uint8_t* p = m.sdram + kClipRectSdram;
-            if (int16_t(p[0] << 8 | p[1]) == -m.special_shift && int16_t(p[2] << 8 | p[3]) == 320 + m.special_shift)
-                write_clip(m, 0, 320, uint32_t(p[8]) << 24 | uint32_t(p[9]) << 16 | uint32_t(p[10]) << 8 | p[11]);
+            const ClipRect now = read_clip(m);
+            const ClipRect native = native_clip(had);
+            if (now.left == -m.special_shift && now.right == 320 + m.special_shift)
+                write_clip(m, native.left, native.right, now.bottom);
         }
         m.results_table_patched = false;
         m.bonus_clip_overridden = false;
@@ -767,18 +986,29 @@ void begin_frame(Machine& m) {
             results_table(m, ce, m.sdram);
             m.results_table_patched = true;
         }
-        if (want == PolyScene::Bonus) {
+        if (want == PolyScene::Bonus || want == PolyScene::Stage) {
             // The items are blitted where they are: their clip reaches into
             // the margins, as in a level, and what lands there goes to the
-            // shadow.
-            const uint8_t* p = m.sdram + kClipRectSdram;
-            write_clip(m, int16_t(-ce), int16_t(320 + ce),
-                       uint32_t(p[8]) << 24 | uint32_t(p[9]) << 16 | uint32_t(p[10]) << 8 | p[11]);
-            m.bonus_clip_overridden = true;
+            // shadow. The special stage's sprite objects (rings, spheres,
+            // stars; issue #5) are clipped to its 288 px picture, [16, 304),
+            // which left them out of the widened tube's margins.
+            const ClipRect now = read_clip(m);
+            const ClipRect native = native_clip(want);
+            const bool ours = now.left == -ce && now.right == 320 + ce;
+            if (ours || (now.left == native.left && now.right == native.right)) {
+                write_clip(m, int16_t(-ce), int16_t(320 + ce), now.bottom);
+                m.bonus_clip_overridden = true;
+            }
         }
     }
-    if (level && in_lobby(m)) lobby_margins(m, e);
-    else m.lobby_alt = false;
+    m.ending_wide = level && ending_level(m);
+    m.room_on = false;
+    if (level && in_lobby(m)) {
+        lobby_margins(m, e);
+        if (m.lobby_room_left || m.lobby_room_right) room_margins(m);
+    } else {
+        m.lobby_alt = false;
+    }
     // Only the screen's own bounds are widened, and only those are put back.
     // A scene can narrow the rectangle itself: AMAZING ARENA's boss closes it
     // from the top and bottom into a letterbox and opens it again (issue
@@ -797,10 +1027,10 @@ void begin_frame(Machine& m) {
         // bound makes the SH-2 raise an address error (it crashed at E = 53).
         // Draw a multiple of 8 columns; the shadow holds up to kMaxWideExtra.
         const int ce = (e + 7) & ~7;
-        // A WORLD ENTRANCE room shows nothing in its margins: drawing its
-        // sprites there anyway only costs the SH-2 time, and the Combi
-        // Catcher's TIME UP, scaled up past the screen, then flipped a frame
-        // or more late.
+        // A WORLD ENTRANCE room shows none of the game's own drawing in its
+        // margins (kRoomFloorY): drawing its sprites
+        // there anyway only costs the SH-2 time, and the Combi Catcher's TIME
+        // UP, scaled up past the screen, then flipped a frame or more late.
         const int cl = in_lobby(m) ? (e - m.lobby_cut_left + 7) & ~7 : ce;
         const int cr = in_lobby(m) ? (e - m.lobby_cut_right + 7) & ~7 : ce;
         write_clip(m, ours_x ? int16_t(-cl) : now.left, ours_x ? int16_t(320 + cr) : now.right,
@@ -816,8 +1046,19 @@ void begin_frame(Machine& m) {
                    ours_x ? int16_t((r[2] << 8) | r[3]) : now.right, ours_bottom ? bottom : now.bottom);
         m.clip_overridden = false;
     }
+    // A level's polygons reach the margins (level_polygon_margins); the
+    // final boss's arena already does, widened as a whole.
+    // Also with only the rows below the screen widened.
+    m.level_poly_on = level && !m.wide_special && (e > 0 || eb > 0);
+    m.level_poly_margin = m.level_poly_on ? e : 0;
+    m.level_poly_valid = false;
     // The HUD keeps to the left edge of what the margin shows of the level.
-    set_hud_shift(m, level && m.wide_hud_edges && e ? e - margin_cut(m, e).left : 0);
+    if (level && m.wide_hud_edges && e) {
+        const MarginCut cut = margin_cut(m, e);
+        set_hud_shift(m, e - std::max(cut.left, cut.backdrop));
+    } else {
+        set_hud_shift(m, 0);
+    }
 }
 
 void install(Machine& m) {
@@ -839,8 +1080,12 @@ void install(Machine& m) {
     m.bonus_clip_overridden = false;
     m.radial_len = 0;
     m.cull_shift = 0;
+    m.level_poly_margin = 0;
+    m.level_poly_on = false;
+    m.level_poly_valid = false;
     m.plane_fill_clamped = true;
     m.tether_called = false;
+    card_exit::reset(m);
 }
 
 } // namespace chaotix::patches

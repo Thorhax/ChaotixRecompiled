@@ -450,6 +450,7 @@ int main(int argc, char** argv) {
     std::string mods_dir;
     mod_packs::Order mods_order;
     std::vector<cheats::Write> cheat_writes;  // --cheat, set before every frame
+    bool chaos_forms = false;                  // --chaos: Chaos Forms on (runtime/chaos_forms.h)
     uint64_t wide_live_frames = 0;
     int wide_stretches = 0;
     // The way into the special stage, shown wide (issue #91).
@@ -462,12 +463,21 @@ int main(int argc, char** argv) {
     bool compare_native = false;
     std::string achievements_file;  // --achievements FILE: report unlocks
     uint64_t min_centre_frames = 0;  // fail if fewer frames could be compared
+    // With --compare-native: the 68K work RAM of both machines must also be
+    // the same after every frame, i.e. widescreen changed only the picture.
+    bool compare_ram = false;
     std::string wav_path;
     std::string pwm_dump_dir;  // --dump-pwm-samples (audio/pwm_samples.h)
     struct Poke { uint64_t frame; uint32_t addr; uint8_t value; bool sdram = false, fb = false; };
     std::vector<Poke> pokes;
-    struct Peek { uint64_t every; uint32_t addr; uint32_t bytes; };
+    struct Peek { uint64_t every; uint32_t addr; uint32_t bytes; bool z80 = false; };
     std::vector<Peek> peeks;
+    // --sound-log prints every sound the driver is asked for ("sound FRAME
+    // ID"); --sound FRAME:ID asks for a sound effect before that frame runs
+    // (patches::request_sound); --chaos-sound ID: a transformation's sound.
+    bool sound_log = false;
+    std::vector<std::pair<uint64_t, uint8_t>> sound_requests;
+    uint8_t chaos_sound = 0;
     std::vector<std::string> music_dirs;  // --music-dir: music replaced by files (audio/music_mods.h)
     std::vector<std::string> sample_dirs;  // --samples-dir: PWM samples replaced by files (audio/sample_mods.h)
     std::vector<std::string> sound_dirs;   // --sounds-dir: the moves' own sounds (audio/sound_mods.h)
@@ -497,6 +507,7 @@ int main(int argc, char** argv) {
     // the pad, which changes the run.
     int six_button = -1;
     std::string sram_path;            // --sram FILE: the save the session ran with
+    std::string sram_out;             // --sram-out FILE: the save as the session left it
     bool want_audio = false;          // --audio: the frontend runs with it on
     int stage_kick = -1;              // frames since the request, while it waits
     time_attack::Run ta;              // the same run tracking the frontend uses
@@ -714,6 +725,7 @@ int main(int argc, char** argv) {
             want_sprites = true;
             for (auto& s : split(next(), ',')) sprites_log.insert(std::strtoull(s.c_str(), nullptr, 10));
         }
+        else if (a == "--chaos") chaos_forms = true;
         else if (a == "--cheat") {
             // A built-in cheat by its key, or Action Replay codes.
             const std::string c = next();
@@ -731,6 +743,7 @@ int main(int argc, char** argv) {
             }
         }
         else if (a == "--compare-native") compare_native = true;
+        else if (a == "--compare-ram") compare_ram = compare_native = true;
         else if (a == "--achievements" && i + 1 < argc) achievements_file = next();
         else if (a == "--min-centre-frames") min_centre_frames = std::strtoull(next().c_str(), nullptr, 10);
         else if (a == "--wav") wav_path = next();
@@ -781,6 +794,7 @@ int main(int argc, char** argv) {
         else if (a == "--three-button") six_button = 0;
         else if (a == "--audio") { want_audio = true; }
         else if (a == "--sram") sram_path = next();
+        else if (a == "--sram-out") sram_out = next();
         else if (a == "--lobby-partner") {
             const std::string v = next();
             lobby_partner = v == "none" ? lobby::kPartnerNone : std::atoi(v.c_str());
@@ -824,6 +838,22 @@ int main(int argc, char** argv) {
                 return 2;
             }
             move_sets[std::atoi(parts[0].c_str())] = uint8_t(std::strtoul(parts[1].c_str(), nullptr, 16));
+        }
+        else if (a == "--sound-log") sound_log = true;
+        else if (a == "--chaos-sound") chaos_sound = uint8_t(std::strtoul(next().c_str(), nullptr, 16));
+        else if (a == "--sound") {
+            auto parts = split(next(), ':');
+            if (parts.size() != 2) { std::fprintf(stderr, "bad --sound\n"); return 2; }
+            sound_requests.push_back({std::strtoull(parts[0].c_str(), nullptr, 10), uint8_t(std::strtoul(parts[1].c_str(), nullptr, 16))});
+        }
+        else if (a == "--peek-z80-every") {
+            // N:ADDR:BYTES, the same as --peek-every for Z80 RAM.
+            auto parts = split(next(), ':');
+            if (parts.size() < 3) { std::fprintf(stderr, "bad --peek-z80-every\n"); return 2; }
+            Peek p{std::strtoull(parts[0].c_str(), nullptr, 10), uint32_t(std::strtoul(parts[1].c_str(), nullptr, 16) & 0x1FFF),
+                   uint32_t(std::strtoul(parts[2].c_str(), nullptr, 10)), true};
+            if (!p.every || !p.bytes || p.bytes > 64) { std::fprintf(stderr, "bad --peek-z80-every\n"); return 2; }
+            peeks.push_back(p);
         }
         else if (a == "--peek-every") {
             // N:ADDR:BYTES, ADDR in hex: prints those 68K work RAM bytes every
@@ -1351,6 +1381,7 @@ int main(int argc, char** argv) {
     double rewind_push_ms = 0, rewind_push_worst = 0;
     uint64_t rewind_pushes = 0;
     uint64_t centre_ok_frames = 0;
+    uint64_t ram_ok_frames = 0;
     int centre_worst = 0;  // most pixels a compared frame differed by (special stage only)
     uint64_t lockstep_ok_frames = 0;
     CoverageRecorder cov;
@@ -1534,6 +1565,16 @@ int main(int argc, char** argv) {
             }
         cheats::apply(*m, cheat_writes);
         if (ref) cheats::apply(*ref, cheat_writes);
+        if (nat) cheats::apply(*nat, cheat_writes);  // the 4:3 machine of --compare-native too
+        m->chaos_forms = chaos_forms;
+        if (ref) ref->chaos_forms = chaos_forms;
+        for (Machine* x : {m.get(), ref.get()}) {
+            if (!x) continue;
+            x->chaos_sound = chaos_sound;
+            x->log_sounds = sound_log && x == m.get();
+            for (const auto& [at, id] : sound_requests)
+                if (at == f) patches::request_sound(*x, id);
+        }
         {
             auto th = title_hold_events.find(f);
             if (th != title_hold_events.end()) title_holding = th->second;
@@ -1779,7 +1820,18 @@ int main(int argc, char** argv) {
         }
         if (nat && centre_compare) {
             nat->input.pad[0] = btn;
+            nat->input.pad[1] = btn2;
             nat->run_frame();
+            if (compare_ram) {
+                if (std::memcmp(nat->wram, m->wram, sizeof m->wram) != 0) {
+                    size_t k = 0;
+                    while (nat->wram[k] == m->wram[k]) ++k;
+                    std::printf("RAM MISMATCH at frame %llu, work RAM $FF%04zX: %02X in 4:3, %02X in widescreen\n",
+                                (unsigned long long)m->frame_count, k, nat->wram[k], m->wram[k]);
+                    return 6;
+                }
+                ++ram_ok_frames;
+            }
             if (!m->wide_active) { /* not a widescreen scene */ }
             else if (patches::camera_x(*nat) != patches::camera_x(*m) || patches::camera_y(*nat) != patches::camera_y(*m)) {
                 // The widescreen camera clamp keeps the margins inside the
@@ -1888,10 +1940,13 @@ int main(int argc, char** argv) {
         }
         for (const Peek& p : peeks)
             if (m->frame_count % p.every == 0) {
-                std::printf("peek %llu %04X ", (unsigned long long)m->frame_count, unsigned(p.addr));
-                for (uint32_t i = 0; i < p.bytes; ++i) std::printf("%02X", m->wram[(p.addr + i) & 0xFFFF]);
+                std::printf("peek%s %llu %04X ", p.z80 ? "-z80" : "", (unsigned long long)m->frame_count, unsigned(p.addr));
+                for (uint32_t i = 0; i < p.bytes; ++i)
+                    std::printf("%02X", p.z80 ? m->zram[(p.addr + i) & 0x1FFF] : m->wram[(p.addr + i) & 0xFFFF]);
                 std::printf("\n");
             }
+        for (uint8_t id : m->sound_log) std::printf("sound %llu %02X\n", (unsigned long long)m->frame_count, unsigned(id));
+        m->sound_log.clear();
     }
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::printf("ran %llu frames in %.2fs (%.1f fps)\n", (unsigned long long)frames, secs, frames / secs);
@@ -1907,6 +1962,14 @@ int main(int argc, char** argv) {
     std::printf("save RAM changed on %llu frames", (unsigned long long)sram_frames);
     if (sram_frames) std::printf(", the last at frame %llu", (unsigned long long)sram_last);
     std::printf("\n");
+    // A real save for tests that need one (issue #157: a saves archive to
+    // import), written as the app writes SaveData/chaotix_<hash>.srm.
+    if (!sram_out.empty()) {
+        FILE* sf = std::fopen(sram_out.c_str(), "wb");
+        if (!sf || std::fwrite(m->sram, 1, sizeof m->sram, sf) != sizeof m->sram)
+            std::fprintf(stderr, "cannot write %s\n", sram_out.c_str());
+        if (sf) std::fclose(sf);
+    }
     if (hot_blocks) print_hot_blocks(*m, hot_blocks);
     if (profile) {
 
@@ -1929,6 +1992,14 @@ int main(int argc, char** argv) {
         return 5;
     }
     if (compare_native) std::printf("centre check: %llu widescreen frames with a 4:3 identical centre\n", (unsigned long long)centre_ok_frames);
+    if (compare_ram) std::printf("RAM check: work RAM identical to 4:3 on %llu frames\n", (unsigned long long)ram_ok_frames);
+    // Nothing compared (no widescreen, so no 4:3 machine) is no pass. The
+    // check stops with the centre check only when the cameras differ, and
+    // the camera is work RAM, so the RAM check has failed by then.
+    if (compare_ram && ram_ok_frames == 0) {
+        std::printf("RAM check: no frames compared (--compare-ram needs --wide or --wide-bottom)\n");
+        return 6;
+    }
     if (compare_native && centre_worst) std::printf("centre check: special stage frames differ along polygon edges by at most %d pixels\n", centre_worst);
     if (!ghost_path.empty()) {
         std::printf("ghost: drawn on %llu of %llu frames, %llu pixels, %llu outside its box, %llu frames misplaced; "

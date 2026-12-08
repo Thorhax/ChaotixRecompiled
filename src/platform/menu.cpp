@@ -100,7 +100,7 @@ bool Menu::is_list_page(Page p) {
            p == Page::TimeAttack || p == Page::Cheats || p == Page::Video || p == Page::Sound ||
            p == Page::Input || p == Page::Extras || p == Page::Lobby || p == Page::Mods || p == Page::ModInfo ||
            p == Page::Music || p == Page::Speedrun || p == Page::Netplay ||
-           p == Page::Tether || p == Page::LevelSelect || p == Page::Characters || p == Page::StateSwitch;
+           p == Page::Tether || p == Page::LevelSelect || p == Page::Characters || p == Page::StateSwitch || p == Page::SaveData;
 }
 
 // Where BACK and Escape go from a page below another one.
@@ -110,6 +110,7 @@ Menu::Page Menu::parent_of(Page p) {
     case Page::Cheats: case Page::Lobby: return Page::Extras;
     case Page::Tether: return Page::Options;
     case Page::Characters: return Page::Options;
+    case Page::SaveData: return Page::Options;
     case Page::Speedrun: return Page::Extras;
     case Page::Mods: return Page::Extras;
     case Page::ModInfo: return Page::Mods;
@@ -149,12 +150,20 @@ void Menu::set_page(Page p) {
     else if (p == Page::Cheats) build_cheats();
     else if (p == Page::Lobby) build_lobby();
     else if (p == Page::Tether) build_tether();
+    else if (p == Page::SaveData) build_save_data();
     else if (p == Page::Speedrun) build_speedrun();
     else if (p == Page::Netplay) build_netplay();
     else if (p == Page::Mods) {
         build_mods();
-        // Back from a pack's page: on that pack again.
-        if (from == Page::ModInfo && mod_index_ < items_.size()) selected_ = int(mod_index_);
+        // Back from a pack's page: on that pack again. The built-in mods are
+        // one row further down, under their heading.
+        const std::vector<mod_packs::Pack>* list = packs();
+        if (from == Page::ModInfo && list && mod_index_ < list->size()) {
+            const size_t row = mod_index_ + ((*list)[mod_index_].builtin ? 1 : 0);
+            if (row < items_.size()) selected_ = int(row);
+        }
+        // Never on a heading: with no packs the page starts with BUILT-IN MODS.
+        while (selected_ + 1 < int(items_.size()) && items_[size_t(selected_)].read_only) ++selected_;
     } else if (p == Page::ModInfo) build_mod_info();
     else if (p == Page::Music) {
         // Back to where it was opened from: the front end or SOUND.
@@ -200,6 +209,7 @@ bool Menu::show_page(const std::string& name) {
     else if (name == "lobby") set_page(Page::Lobby);
     else if (name == "gameplay") set_page(Page::Tether);
     else if (name == "characters") set_page(Page::Characters);
+    else if (name == "savedata") set_page(Page::SaveData);
     else if (name == "speedrun") set_page(Page::Speedrun);
     else if (name == "netplay") set_page(Page::Netplay);
     else if (name == "controls") set_page(Page::Controls);
@@ -243,6 +253,7 @@ std::string Menu::page_name() const {
     case Page::StateSwitch: return "stateswitch";
     case Page::Lobby: return "lobby";
     case Page::Tether: return "gameplay";
+    case Page::SaveData: return "savedata";
     case Page::Speedrun: return "speedrun";
     case Page::Netplay: return "netplay";
     case Page::Mods: return "mods";
@@ -979,7 +990,45 @@ void Menu::build_options() {
     items_.push_back({"GAMEPLAY", {}, [this](int) { set_page(Page::Tether); }});
     // This fork: the character packs, without going through EXTRAS > MODS.
     items_.push_back({"EXTRA CHARACTERS", {}, [this](int) { set_page(Page::Characters); }});
+    // Issue #157: the progress as a file, to keep or to take elsewhere.
+    if (hooks_.export_saves || hooks_.import_saves)
+        items_.push_back({"SAVE DATA", {}, [this](int) { set_page(Page::SaveData); }});
     items_.push_back({"BACK", {}, [this](int) { const Page back = return_to_; set_page(back); }});
+}
+
+// Issue #157 (frontend/save_transfer.h): EXPORT writes the DATA saves,
+// awards, save states, ghosts and splits to one file; IMPORT reads one back,
+// keeping what it replaces under Backups/, and starts the game again so that
+// it reads the imported DATA save, as it would after turning the console on.
+void Menu::build_save_data() {
+    items_.clear();
+    if (hooks_.export_saves)
+        items_.push_back({"EXPORT SAVES", {}, [this](int step) { if (step == 0) hooks_.export_saves(); },
+#ifdef __SWITCH__
+                          "all your progress as one file, in Exports"});
+#else
+                          "all your progress as one file to keep or share"});
+#endif
+    if (hooks_.import_saves) {
+        Item import{"IMPORT SAVES",
+                    [this] { return confirm_reset_ ? std::string("SURE? PRESS AGAIN") : std::string("..."); },
+                    [this](int step) {
+                        // As RESET AWARDS: confirmed in place, and left and
+                        // right must not trip it.
+                        if (step != 0) return;
+                        if (!confirm_reset_) { confirm_reset_ = true; return; }
+                        confirm_reset_ = false;
+                        hooks_.import_saves();
+                    },
+#ifdef __SWITCH__
+                    "newest zip in Exports, then restarts"};
+#else
+                    "replaces the saves here and restarts the game"};
+#endif
+        import.pressed = true;
+        items_.push_back(std::move(import));
+    }
+    items_.push_back({"BACK", {}, [this](int) { set_page(Page::Options); }});
 }
 
 // This fork: EXTRA CHARACTERS. The mod packs that replace characters (those
@@ -1619,6 +1668,13 @@ void Menu::build_mods() {
     if (std::vector<mod_packs::Pack>* list = packs()) {
         for (size_t i = 0; i < list->size(); ++i) {
             const mod_packs::Pack& p = (*list)[i];
+            // Issue #146: the mods that come with the game, after the packs,
+            // under a heading of their own.
+            if (p.builtin && (i == 0 || !(*list)[i - 1].builtin)) {
+                Item head{"BUILT-IN MODS", {}, {}, "by the community, off until turned on"};
+                head.read_only = true;
+                items_.push_back(std::move(head));
+            }
             // This fork: a pack that changes characters says which, so that
             // two for the same one are not left on together.
             std::string label = upper(p.title());
@@ -1645,7 +1701,10 @@ void Menu::build_mods() {
                         if (hooks_.mods_changed) hooks_.mods_changed();
                         refresh();
                     },
-                    p.loose ? std::string("your own files") : p.too_new ? std::string("NEEDS A NEWER GAME") : p.info.version};
+                    p.loose ? std::string("your own files")
+                    : p.builtin ? "by " + p.info.author
+                    : p.too_new ? std::string("NEEDS A NEWER GAME")
+                                : p.info.version};
             // Enter opens the pack's page rather than switching it.
             it.pressed = true;
             items_.push_back(std::move(it));
@@ -1662,7 +1721,7 @@ void Menu::build_mods() {
                       restart ? "patches and stats: restart the game" : "read the Mods folder again"});
     add_restart_row();
     const std::vector<mod_packs::Pack>* list = packs();
-    if (!list || list->empty()) {
+    if (!list || std::none_of(list->begin(), list->end(), [](const mod_packs::Pack& p) { return !p.builtin; })) {
         Item none{"NO MODS YET", {}, {}, "a folder per mod in Mods, see README"};
         none.read_only = true;
         items_.push_back(std::move(none));
@@ -1702,8 +1761,11 @@ void Menu::build_mod_info() {
         if (!p.info.url.empty()) info_lines_.push_back(p.info.url);
         if (!p.has_ini) info_lines_.push_back("(no mod.ini: named after its folder, " + p.id + ")");
     }
-    info_lines_.push_back("Has: " + pack_contents(p) + ". Place " + std::to_string(mod_index_ + 1) + " of " +
-                          std::to_string(list->size()) + ", the first winning.");
+    if (p.builtin)
+        info_lines_.push_back("Built into the game: a change to its code, not files. Off unless turned on here.");
+    else
+        info_lines_.push_back("Has: " + pack_contents(p) + ". Place " + std::to_string(mod_index_ + 1) + " of " +
+                              std::to_string(list->size()) + ", the first winning.");
     if (p.too_new) info_lines_.push_back("Made for version " + p.info.min_version + " or later; it may not work.");
     if (p.changes_game())
         info_lines_.push_back("Patches and character stats apply when the game is started again.");
@@ -1721,7 +1783,7 @@ void Menu::build_mod_info() {
                           mods_dirty_ = true;
                           if (hooks_.mods_changed) hooks_.mods_changed();
                       }});
-    if (!p.loose) {
+    if (!p.loose && !p.builtin) {
         auto mover = [this](int delta) {
             return [this, delta](int step) {
                 std::vector<mod_packs::Pack>* l = packs();
@@ -2473,6 +2535,7 @@ void Menu::draw_options(ui::Ui& g) {
                         : page_ == Page::StateSwitch ? "LOAD STATE"
                         : page_ == Page::Music ? "MUSIC PLAYER"
                         : page_ == Page::Netplay ? "NETPLAY"
+                        : page_ == Page::SaveData ? "SAVE DATA"
                         : "OPTIONS";
     std::string pack_heading = heading;
     if (page_ == Page::ModInfo) {
